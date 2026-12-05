@@ -42,7 +42,11 @@ func dump(p plan.Plan) string {
 		fmt.Fprintf(&b, "\n== workflow %s %s\n%s", w.Name, n(w.Path), w.Data)
 	}
 	for _, e := range p.Exports {
-		fmt.Fprintf(&b, "\n== export %s=%s\n", e.Name, e.Value)
+		value := e.Value
+		if e.Name == "RIG_WORKFLOW" {
+			value = n(value)
+		}
+		fmt.Fprintf(&b, "\n== export %s=%s\n", e.Name, value)
 	}
 	for _, r := range p.Reports {
 		fmt.Fprintf(&b, "\n== report %s: %s\n", r.Code, r.Message)
