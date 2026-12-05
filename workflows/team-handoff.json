@@ -1,0 +1,175 @@
+{
+  "name": "team-handoff",
+  "version": 1,
+  "initial": "product_brief",
+  "branch": "task/{slug}",
+  "states": {
+    "product_brief": {
+      "action": "shape-product-brief",
+      "who": "human"
+    },
+    "technical_design": {
+      "action": "shape-technical-design",
+      "who": "human"
+    },
+    "product_decision": {
+      "action": "decide-product-trade-off",
+      "who": "human"
+    },
+    "ready": {
+      "final": true
+    }
+  },
+  "transitions": [
+    {
+      "from": "product_brief",
+      "to": "technical_design",
+      "gates": [
+        {
+          "fieldSet": "problem"
+        },
+        {
+          "fieldSet": "audience"
+        },
+        {
+          "fieldSet": "outcome"
+        },
+        {
+          "fieldSet": "scope"
+        },
+        {
+          "fieldSet": "acceptance"
+        }
+      ]
+    },
+    {
+      "from": "technical_design",
+      "to": "product_decision"
+    },
+    {
+      "from": "product_decision",
+      "to": "technical_design",
+      "gates": [
+        {
+          "noOpenFindings": {
+            "severity": [
+              "PRODUCT-DECISION"
+            ]
+          }
+        },
+        {
+          "fieldSet": "problem"
+        },
+        {
+          "fieldSet": "audience"
+        },
+        {
+          "fieldSet": "outcome"
+        },
+        {
+          "fieldSet": "scope"
+        },
+        {
+          "fieldSet": "acceptance"
+        }
+      ]
+    },
+    {
+      "from": "technical_design",
+      "to": "ready",
+      "gates": [
+        {
+          "noOpenFindings": {
+            "severity": [
+              "PRODUCT-DECISION"
+            ]
+          }
+        },
+        {
+          "fieldSet": "problem"
+        },
+        {
+          "fieldSet": "audience"
+        },
+        {
+          "fieldSet": "outcome"
+        },
+        {
+          "fieldSet": "scope"
+        },
+        {
+          "fieldSet": "acceptance"
+        },
+        {
+          "fieldSet": "approach"
+        },
+        {
+          "fieldSet": "task-split"
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "problem": {
+      "type": "string",
+      "context": true
+    },
+    "source": {
+      "type": "string",
+      "context": true
+    },
+    "audience": {
+      "type": "string",
+      "context": true
+    },
+    "outcome": {
+      "type": "string",
+      "context": true
+    },
+    "scope": {
+      "type": "string",
+      "context": true
+    },
+    "non-goals": {
+      "type": "string",
+      "context": true
+    },
+    "approach": {
+      "type": "string",
+      "context": true
+    },
+    "task-split": {
+      "type": "string",
+      "context": true
+    },
+    "size": {
+      "type": "string",
+      "context": true
+    },
+    "acceptance": {
+      "type": "list",
+      "context": true
+    },
+    "nfrs": {
+      "type": "list",
+      "context": true
+    },
+    "risks": {
+      "type": "list",
+      "context": true
+    },
+    "depends": {
+      "type": "tasks",
+      "context": true
+    },
+    "product-decision-summary": {
+      "type": "string",
+      "context": true
+    }
+  },
+  "findings": {
+    "severities": [
+      "PRODUCT-DECISION"
+    ]
+  }
+}

@@ -33,6 +33,7 @@ const usage = `usage: rig-crew <command> [flags]
 commands:
   version    print the version
   list       list roles, harnesses and workflows
+  handoff    export a ready team planning item as JSON
   install    install a role for a harness
   render     show what an install would write, touching nothing
   uninstall  remove an installed role
@@ -49,6 +50,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 		return 0
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
+	case "handoff":
+		return runHandoff(ctx, args[1:], stdout, stderr, d.Rig)
 	case "list":
 		return runList(args[1:], stdout, stderr, d)
 	case "install", "render", "uninstall":

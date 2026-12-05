@@ -8,8 +8,8 @@ coding harness.
 rig-crew holds a pool of agent prompts and skills, and the `rig-crew` command
 that installs a role from that pool into a harness. A role is a set of agents,
 skills, rules, a rig actor and a rig allow/deny list. The installer renders it
-into the files the harness reads natively and sets `RIG_WORKFLOW` and
-`RIG_ACTOR` so that rig knows which workflow and actor the harness runs as.
+into the files the harness reads natively. Claude uses settings for
+`RIG_WORKFLOW` and `RIG_ACTOR`; Codex activates them from the role skill.
 
 ## Install
 
@@ -37,8 +37,8 @@ second time.
 - `developer`: implements tasks one at a time. See [roles/developer/README.md](roles/developer/README.md).
 - `tester`: runs builds and suites and reports results. See [roles/tester/README.md](roles/tester/README.md).
 
-The product owner and scrum master roles, and the `team` workflow they need,
-arrive with rig 0.6.0.
+- `product-owner` and `tech-lead`: collaborate on one item using the
+  [team-handoff pilot](docs/examples/team-handoff.md) (Rig 1.1.0+, Codex planning and Claude delivery).
 
 ## Scopes
 
@@ -73,7 +73,7 @@ also stops the install. A stop exits with code 1 and writes nothing. There is no
 |---|---|---|
 | Claude Code | Enforced through settings permissions | Agents, rules and skills are native files. |
 | Kiro | Not yet supported | |
-| Codex | Not yet supported | |
+| Codex | Not enforced by Crew | Skills-only roles install under `.agents/skills/`; agent-based roles are not ported. |
 
 Anything a harness cannot enforce is advice only. The installer reports each
 such limitation when you install.

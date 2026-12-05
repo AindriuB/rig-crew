@@ -1,0 +1,281 @@
+harness: codex
+role: product-owner
+scope: project
+root: /work/proj/.agents
+
+== file /work/proj/.agents/skills/discover/SKILL.md
+---
+name: discover
+description: "Use to frame the problem behind an item: who it is for, what they need and where the need came from."
+---
+# Discover the problem
+
+Fill `problem`, `source` and `audience` on one item.
+
+## Steps
+
+1. Run `rig task show <task> --json`. Read what is already set. Never
+   overwrite a field the user has not asked you to change.
+2. Ask who it is for and what they need. Do not guess: one question at a
+   time, and wait for the answer.
+3. Offer prompts when the user is stuck.
+   Brainstorming:
+   - What is the smallest group that feels this most?
+   - What do they do today instead, and what does that cost them?
+   - What would they stop doing if this were solved?
+
+   Interview, to put to a real person:
+   - Tell me about the last time this came up.
+   - What did you try? What went wrong?
+   - What would you have wanted to happen instead?
+   - Who else is affected?
+4. Draft the three fields and show them to the user:
+   - `problem`: the problem or need, in the user's words, without a solution.
+   - `source`: where the need came from: a link, a person or an issue key.
+   - `audience`: who it is for.
+5. After the user agrees, write them:
+
+   ```
+   rig task set <task> --field problem='<text>' --field source='<text>' --field audience='<text>' --actor product-owner
+   ```
+6. Read `needs` from the item. If it is `tech` or `both`, say that the tech
+   lead enriches the item next, and leave the technical fields alone.
+
+This skill sets only `problem`, `source` and `audience`. It does not change
+the item's state.
+
+== file /work/proj/.agents/skills/requirements/SKILL.md
+---
+name: requirements
+description: Use to set an item's scope, non-goals and testable acceptance criteria.
+---
+# Write the requirements
+
+Fill `scope`, `non-goals` and `acceptance` on one item.
+
+## Steps
+
+1. Run `rig task show <task> --json`. Read `problem`, `audience` and anything
+   already set. If `problem` is empty, suggest the `discover` skill first, but
+   carry on if the user wants to.
+2. Draft `scope`: what is in. Draft `non-goals`: what is out, including the
+   nearby things someone might expect.
+3. Draft `acceptance`: one criterion per statement. Each must be something an
+   outsider can check without asking the author: it names an observable
+   result, and a reader can say yes or no.
+4. Test each criterion. If it is vague ("fast", "easy", "works well"), rewrite
+   it into a checkable statement and show both versions.
+   - Not checkable: "Search is fast."
+   - Checkable: "A search over 10,000 items returns in under one second."
+5. Show the three fields. After the user agrees, write them:
+
+   ```
+   rig task set <task> --field scope='<text>' --field non-goals='<text>' --field acceptance='["<criterion>","<criterion>"]' --actor product-owner
+   ```
+   Pass `acceptance` as one JSON array of strings, one per criterion. A plain
+   value is split on commas, which would cut a criterion that contains one.
+6. Read `needs` from the item. If it is `tech` or `both`, say that the tech
+   lead enriches the item next, and leave the technical fields alone.
+
+This skill sets only `scope`, `non-goals` and `acceptance`. It does not change
+the item's state.
+
+== file /work/proj/.agents/skills/rig-crew-product-owner/SKILL.md
+---
+name: rig-crew-product-owner
+description: "Defines the outcome, acceptance criteria and business decisions for one shared item."
+---
+
+Use this role only for planning. Before Rig commands in each shell invocation, set RIG_ACTOR="product-owner" and RIG_WORKFLOW="$HOME/.rig/workflows/team-handoff.json". Use the same environment for delegated skill steps; do not assume an earlier shell export persists.
+
+# Product Owner: team handoff
+
+- Work on the existing Rig item by slug. On a fresh session read `rig task show <item> --json`, `rig finding list <item> --status open` and `rig note list <item> --kind decision`. The item, not this conversation, is the handoff.
+- For a new item, ask the human to create it with `rig task new` in the team-handoff workflow. In `product_brief`, use `discover` and `requirements`. Also record an observable outcome. Keep business intent, rules, scope and acceptance examples separate from implementation. Use `--actor product-owner` for every write.
+- With the Product Owner's approval, move the item to `technical_design`. Do not change technical fields or mark the item ready.
+- In `product_decision`, show each open `PRODUCT-DECISION`, options and their impact. Ask the human Product Owner to choose. Never infer approval or defer a blocker past the handoff.
+- After approval, update only affected Product fields (including acceptance) and append the approved decision and rationale to `product-decision-summary`; then record the finding ID, choice and rationale with `rig note add <item> --kind decision --text '<finding ID, choice and why>' --actor product-owner`. Only after both writes succeed, close that finding with `rig finding set <item> <finding-id> --status fixed --actor product-owner`. Once all blockers are resolved, move back to `technical_design`.
+- Re-read before writing. If an owned field changed while you were drafting, show the conflict and ask; never overwrite it silently. Do not start implementation, create children, push to a tracker, or modify code.
+
+== workflow team-handoff /home/u/.rig/workflows/team-handoff.json
+{
+  "name": "team-handoff",
+  "version": 1,
+  "initial": "product_brief",
+  "branch": "task/{slug}",
+  "states": {
+    "product_brief": {
+      "action": "shape-product-brief",
+      "who": "human"
+    },
+    "technical_design": {
+      "action": "shape-technical-design",
+      "who": "human"
+    },
+    "product_decision": {
+      "action": "decide-product-trade-off",
+      "who": "human"
+    },
+    "ready": {
+      "final": true
+    }
+  },
+  "transitions": [
+    {
+      "from": "product_brief",
+      "to": "technical_design",
+      "gates": [
+        {
+          "fieldSet": "problem"
+        },
+        {
+          "fieldSet": "audience"
+        },
+        {
+          "fieldSet": "outcome"
+        },
+        {
+          "fieldSet": "scope"
+        },
+        {
+          "fieldSet": "acceptance"
+        }
+      ]
+    },
+    {
+      "from": "technical_design",
+      "to": "product_decision"
+    },
+    {
+      "from": "product_decision",
+      "to": "technical_design",
+      "gates": [
+        {
+          "noOpenFindings": {
+            "severity": [
+              "PRODUCT-DECISION"
+            ]
+          }
+        },
+        {
+          "fieldSet": "problem"
+        },
+        {
+          "fieldSet": "audience"
+        },
+        {
+          "fieldSet": "outcome"
+        },
+        {
+          "fieldSet": "scope"
+        },
+        {
+          "fieldSet": "acceptance"
+        }
+      ]
+    },
+    {
+      "from": "technical_design",
+      "to": "ready",
+      "gates": [
+        {
+          "noOpenFindings": {
+            "severity": [
+              "PRODUCT-DECISION"
+            ]
+          }
+        },
+        {
+          "fieldSet": "problem"
+        },
+        {
+          "fieldSet": "audience"
+        },
+        {
+          "fieldSet": "outcome"
+        },
+        {
+          "fieldSet": "scope"
+        },
+        {
+          "fieldSet": "acceptance"
+        },
+        {
+          "fieldSet": "approach"
+        },
+        {
+          "fieldSet": "task-split"
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "problem": {
+      "type": "string",
+      "context": true
+    },
+    "source": {
+      "type": "string",
+      "context": true
+    },
+    "audience": {
+      "type": "string",
+      "context": true
+    },
+    "outcome": {
+      "type": "string",
+      "context": true
+    },
+    "scope": {
+      "type": "string",
+      "context": true
+    },
+    "non-goals": {
+      "type": "string",
+      "context": true
+    },
+    "approach": {
+      "type": "string",
+      "context": true
+    },
+    "task-split": {
+      "type": "string",
+      "context": true
+    },
+    "size": {
+      "type": "string",
+      "context": true
+    },
+    "acceptance": {
+      "type": "list",
+      "context": true
+    },
+    "nfrs": {
+      "type": "list",
+      "context": true
+    },
+    "risks": {
+      "type": "list",
+      "context": true
+    },
+    "depends": {
+      "type": "tasks",
+      "context": true
+    },
+    "product-decision-summary": {
+      "type": "string",
+      "context": true
+    }
+  },
+  "findings": {
+    "severities": [
+      "PRODUCT-DECISION"
+    ]
+  }
+}
+
+== export RIG_WORKFLOW=/home/u/.rig/workflows/team-handoff.json
+
+== export RIG_ACTOR=product-owner
+
+== report policy-not-enforced: Codex role instructions do not enforce Crew command permissions; Rig still checks workflow transitions.

@@ -17,7 +17,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: install rig
-        run: go install github.com/AindriuB/rig/cmd/rig@v0.5.3
+        run: go install github.com/AindriuB/rig/cmd/rig@v1.1.0
       - name: validate workflows
         run: |
           shopt -s nullglob
@@ -32,3 +32,5 @@ jobs:
             echo "$out"
             echo "$out" | grep -q '"valid": true' || exit 1
           done
+      - name: replay team handoff with installed Codex roles
+        run: RIG_BIN="$(go env GOPATH)/bin/rig" bash testdata/team-handoff.sh

@@ -1,0 +1,277 @@
+harness: codex
+role: tech-lead
+scope: global
+root: /home/u/.agents
+
+== file /home/u/.agents/skills/decision-record/SKILL.md
+---
+name: decision-record
+description: Use to write a decision record when a technical choice is not obvious.
+---
+# Write a decision record
+
+Record one decision, once, where the team keeps them.
+
+## Steps
+
+1. Read `rig-crew-planning.json` at the project root (defaults when absent).
+   Take `decisions.dir`, `decisions.format` and `decisions.when`.
+   Defaults when a key is absent: `decisions.format` `adr`, `decisions.dir`
+   `docs/decisions`, `decisions.when` "the choice is hard to reverse or crosses
+   a component boundary".
+2. Check `decisions.when` against the choice. Write a record only when it
+   holds or the user asks. Otherwise say why not and stop.
+3. Write one file in `decisions.dir`, numbered after the last record there
+   (`0007-short-title.md`). With format `adr`, use these sections:
+   - Title
+   - Status (proposed, accepted, superseded by a named record)
+   - Context: the forces at play, stated neutrally
+   - Decision: what we will do, in full sentences, "We will ..."
+   - Consequences: what becomes easier, what becomes harder
+   Keep it to a page or two. For any other format, follow that format's
+   sections.
+4. Link it from the item: set `approach` to a one-line summary and the record's
+   path.
+   `rig task set <task> --field approach='<summary> (see <path>)' --actor tech-lead`
+5. Tell the user the path. Do not commit it unless asked.
+
+Every `rig` write passes `--actor tech-lead`. Do not move the task to another
+state.
+
+== file /home/u/.agents/skills/rig-crew-tech-lead/SKILL.md
+---
+name: rig-crew-tech-lead
+description: "Adds technical design and returns user-facing trade-offs to Product before handoff."
+---
+
+Use this role only for planning. Before Rig commands in each shell invocation, set RIG_ACTOR="tech-lead" and RIG_WORKFLOW="$HOME/.rig/workflows/team-handoff.json". Use the same environment for delegated skill steps; do not assume an earlier shell export persists.
+
+# Tech Lead: team handoff
+
+- On every session, read `rig task show <item> --json`, `rig finding list <item> --status open` and `rig note list <item> --kind decision`. Do not rely on chat history.
+- Work on the same item in `technical_design`. Use `tech-shape` for approach, NFRs, risks and dependencies; use `decision-record` only for an agreed technical choice, and only with permission to write an ADR. Never change Product fields. Use `--actor tech-lead` on every Rig write.
+- When a trade-off changes what users get, record a blocking finding before moving state: `rig finding add <item> --severity PRODUCT-DECISION --summary '<question, options and user impact>' --actor tech-lead`. Check for an existing open finding for the same question first. Move to `product_decision`. If interrupted after adding the finding, a fresh session must surface it and complete the return, not proceed. Never close a Product decision.
+- When Product returns an item, read its recorded decision and new acceptance criteria. Update the design and record a proposed split in `task-split` (text, not child tasks). Re-read before writing and ask about conflicting edits.
+- With Tech Lead approval, move to `ready` only when the approach and proposed split match the agreed outcome and no decision is open. This is the end of planning, not permission to start implementation. Give the implementer the planning slug for `rig-crew handoff --task <item>` from the same Git repository. Do not start a worktree, create children, push to a tracker, or modify implementation code.
+
+== file /home/u/.agents/skills/tech-shape/SKILL.md
+---
+name: tech-shape
+description: "Use to fill the technical fields of an item: approach, NFRs, risks, dependencies and size."
+---
+# Shape an item technically
+
+Fill the tech fields of one item. Readiness is guidance: report what is
+missing, never refuse to proceed.
+
+## Steps
+
+1. Read `rig-crew-planning.json` at the project root (use the defaults when it
+   is absent). Note `estimate` (default `none`; otherwise the unit
+   name).
+2. Run `rig task show <task> --json` and read the item. Read its product
+   fields as given; do not change them.
+3. Set `approach`: a short note on how it will be built, or a link to a
+   decision record (use `decision-record` when the choice is not obvious).
+   `rig task set <task> --field approach='<text>' --actor tech-lead`
+4. Walk the NFR checklist, asking whether each applies: security, performance,
+   reliability, operability, accessibility, data and privacy, compatibility.
+   Set `nfrs` to the list of those that apply, each with its target. It is a list field, so pass a JSON array; a plain
+   value is split on commas and breaks an entry that contains one:
+   `rig task set <task> --field nfrs='["performance: p95 under 200 ms","security: no PII in logs"]' --actor tech-lead`
+5. Set `risks`: every risk or unknown gets a closing entry, either the slug of
+   a spike task that will resolve it or `accepted`. Offer to create a spike
+   (kind `spike`) for each open one. Do not leave a risk without one. It is a list field, so pass a JSON array,
+   each entry whole:
+   `rig task set <task> --field risks='["cold cache on deploy: accepted","unknown rate limit: spike-rate-limit"]' --actor tech-lead`
+6. Set `depends` to the tasks this one depends on, as a comma list of slugs:
+   `rig task set <task> --field depends=<slug-a>,<slug-b> --actor tech-lead`
+7. Set `size` in the unit named by `estimate`. When `estimate` is `none`, leave
+   `size` empty.
+8. List the tech fields still empty and say so. Stop there.
+
+Every `rig` write passes `--actor tech-lead`. Do not move the task to another
+state.
+
+== workflow team-handoff /home/u/.rig/workflows/team-handoff.json
+{
+  "name": "team-handoff",
+  "version": 1,
+  "initial": "product_brief",
+  "branch": "task/{slug}",
+  "states": {
+    "product_brief": {
+      "action": "shape-product-brief",
+      "who": "human"
+    },
+    "technical_design": {
+      "action": "shape-technical-design",
+      "who": "human"
+    },
+    "product_decision": {
+      "action": "decide-product-trade-off",
+      "who": "human"
+    },
+    "ready": {
+      "final": true
+    }
+  },
+  "transitions": [
+    {
+      "from": "product_brief",
+      "to": "technical_design",
+      "gates": [
+        {
+          "fieldSet": "problem"
+        },
+        {
+          "fieldSet": "audience"
+        },
+        {
+          "fieldSet": "outcome"
+        },
+        {
+          "fieldSet": "scope"
+        },
+        {
+          "fieldSet": "acceptance"
+        }
+      ]
+    },
+    {
+      "from": "technical_design",
+      "to": "product_decision"
+    },
+    {
+      "from": "product_decision",
+      "to": "technical_design",
+      "gates": [
+        {
+          "noOpenFindings": {
+            "severity": [
+              "PRODUCT-DECISION"
+            ]
+          }
+        },
+        {
+          "fieldSet": "problem"
+        },
+        {
+          "fieldSet": "audience"
+        },
+        {
+          "fieldSet": "outcome"
+        },
+        {
+          "fieldSet": "scope"
+        },
+        {
+          "fieldSet": "acceptance"
+        }
+      ]
+    },
+    {
+      "from": "technical_design",
+      "to": "ready",
+      "gates": [
+        {
+          "noOpenFindings": {
+            "severity": [
+              "PRODUCT-DECISION"
+            ]
+          }
+        },
+        {
+          "fieldSet": "problem"
+        },
+        {
+          "fieldSet": "audience"
+        },
+        {
+          "fieldSet": "outcome"
+        },
+        {
+          "fieldSet": "scope"
+        },
+        {
+          "fieldSet": "acceptance"
+        },
+        {
+          "fieldSet": "approach"
+        },
+        {
+          "fieldSet": "task-split"
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "problem": {
+      "type": "string",
+      "context": true
+    },
+    "source": {
+      "type": "string",
+      "context": true
+    },
+    "audience": {
+      "type": "string",
+      "context": true
+    },
+    "outcome": {
+      "type": "string",
+      "context": true
+    },
+    "scope": {
+      "type": "string",
+      "context": true
+    },
+    "non-goals": {
+      "type": "string",
+      "context": true
+    },
+    "approach": {
+      "type": "string",
+      "context": true
+    },
+    "task-split": {
+      "type": "string",
+      "context": true
+    },
+    "size": {
+      "type": "string",
+      "context": true
+    },
+    "acceptance": {
+      "type": "list",
+      "context": true
+    },
+    "nfrs": {
+      "type": "list",
+      "context": true
+    },
+    "risks": {
+      "type": "list",
+      "context": true
+    },
+    "depends": {
+      "type": "tasks",
+      "context": true
+    },
+    "product-decision-summary": {
+      "type": "string",
+      "context": true
+    }
+  },
+  "findings": {
+    "severities": [
+      "PRODUCT-DECISION"
+    ]
+  }
+}
+
+== export RIG_WORKFLOW=/home/u/.rig/workflows/team-handoff.json
+
+== export RIG_ACTOR=tech-lead
+
+== report policy-not-enforced: Codex role instructions do not enforce Crew command permissions; Rig still checks workflow transitions.

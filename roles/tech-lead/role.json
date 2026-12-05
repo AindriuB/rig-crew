@@ -1,0 +1,31 @@
+{
+  "name": "tech-lead",
+  "description": "Adds technical design and returns user-facing trade-offs to Product before handoff.",
+  "actor": "tech-lead",
+  "minRig": "1.1.0",
+  "rules": "RULES.md",
+  "workflows": [
+    "team-handoff"
+  ],
+  "agents": [],
+  "skills": [
+    "tech-shape",
+    "decision-record"
+  ],
+  "rig": {
+    "allow": [
+      "task show",
+      "task list",
+      "task set",
+      "task move",
+      "finding list",
+      "note list",
+      "workflow show",
+      "finding add"
+    ],
+    "deny": []
+  },
+  "shell": {
+    "allow": []
+  }
+}

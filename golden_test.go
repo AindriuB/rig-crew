@@ -11,6 +11,7 @@ import (
 	"github.com/AindriuB/rig-crew/internal/catalog"
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/harness/claude"
+	"github.com/AindriuB/rig-crew/internal/harness/codex"
 	"github.com/AindriuB/rig-crew/internal/plan"
 )
 
@@ -54,13 +55,16 @@ func TestGolden_EveryRoleEveryHarness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := harness.NewRegistry(claude.New())
+	reg := harness.NewRegistry(claude.New(), codex.New())
 	for _, hn := range reg.Names() {
 		h, err := reg.Lookup(hn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, role := range c.Roles() {
+			if hn == "codex" && len(role.Agents) > 0 {
+				continue
+			}
 			for _, wn := range role.Workflows {
 				wf, err := c.Workflow(wn)
 				if err != nil {

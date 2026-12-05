@@ -15,6 +15,7 @@ import (
 	crew "github.com/AindriuB/rig-crew"
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/harness/claude"
+	"github.com/AindriuB/rig-crew/internal/harness/codex"
 	"github.com/AindriuB/rig-crew/internal/rigcli"
 )
 
@@ -32,7 +33,7 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) run(args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
-	d := deps{HomeDir: func() (string, error) { return e.home, nil }, Content: crew.Content(), Registry: harness.NewRegistry(claude.New()), Rig: e.fake}
+	d := deps{HomeDir: func() (string, error) { return e.home, nil }, Content: crew.Content(), Registry: harness.NewRegistry(claude.New(), codex.New()), Rig: e.fake}
 	code := run(context.Background(), args, &out, &errb, d)
 	return code, out.String(), errb.String()
 }
@@ -100,15 +101,17 @@ func TestList_JSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Roles) != 2 || got.Roles[0].Name != "developer" || got.Roles[1].Name != "tester" {
+	want := map[string][]string{"developer": {"solo"}, "tester": {"solo"}, "product-owner": {"team-handoff"}, "tech-lead": {"team-handoff"}}
+	if len(got.Roles) != len(want) {
 		t.Fatalf("roles %+v", got.Roles)
 	}
 	for _, r := range got.Roles {
-		if r.Description == "" || r.MinRig == "" || !reflect.DeepEqual(r.Workflows, []string{"solo"}) {
+		if r.Description == "" || r.MinRig == "" || !reflect.DeepEqual(r.Workflows, want[r.Name]) {
 			t.Fatalf("role %+v", r)
 		}
+		delete(want, r.Name)
 	}
-	if !reflect.DeepEqual(got.Harnesses, []string{"claude"}) || !reflect.DeepEqual(got.Workflows, []string{"solo"}) {
+	if !reflect.DeepEqual(got.Harnesses, []string{"claude", "codex"}) || !reflect.DeepEqual(got.Workflows, []string{"solo", "team-handoff"}) {
 		t.Fatalf("got %+v", got)
 	}
 	if code, _, _ := newEnv(t).run("list"); code != 0 {
@@ -448,7 +451,7 @@ func TestRun_HomeResolvedLazily(t *testing.T) {
 	d := deps{
 		HomeDir:  func() (string, error) { return "", errors.New("no home here") },
 		Content:  crew.Content(),
-		Registry: harness.NewRegistry(claude.New()),
+		Registry: harness.NewRegistry(claude.New(), codex.New()),
 		Rig:      e.fake,
 	}
 	do := func(args ...string) (int, string) {
