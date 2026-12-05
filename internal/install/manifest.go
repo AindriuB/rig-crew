@@ -27,7 +27,18 @@ type mentry struct {
 	Raw json.RawMessage `json:"raw,omitempty"`
 }
 
+func (e mentry) asStringSet() mentry {
+	if e.Kind == "raw" && bytes.HasPrefix(bytes.TrimSpace(e.Raw), []byte{'"'}) {
+		decoded, _, err := parseRaw(e.Raw)
+		if value, ok := decoded.(string); err == nil && ok {
+			return mentry{Kind: "set", Key: e.Key, Value: value}
+		}
+	}
+	return e
+}
+
 func (e mentry) id() string {
+	e = e.asStringSet()
 	id := e.Kind + "\x00" + strings.Join(e.Key, "\x00") + "\x00" + e.Value
 	if len(e.Raw) > 0 {
 		id += "\x00" + canonRaw(e.Raw)

@@ -139,7 +139,7 @@ func TestRawEntry_WritesObjectBoolAndString(t *testing.T) {
 
 func TestRawEntry_BadJSONRefused(t *testing.T) {
 	e := newEnv(t)
-	for _, raw := range []string{`{`, `12`, `{"a":1,"a":2}`, `true false`} {
+	for _, raw := range []string{`{`, `12`, `{"a":1,"a":2}`, `true false`, `"\ud800"`, string([]byte{'"', 0xff, '"'})} {
 		p := e.v2("pack-a", nil)
 		p.Merges = []plan.JSONMerge{e.raw("k", raw)}
 		var ce *ConflictError
@@ -581,5 +581,93 @@ func TestReadState_GivenProjectNotListed(t *testing.T) {
 	if len(st.Packs) != 1 || st.Packs[0].Owner != "pack-s" || st.Packs[0].Scope != "project" || st.Packs[0].Project != e.proj() ||
 		len(st.Activations) != 1 || st.Activations[0].Level != "session" || len(st.Stale) != 0 {
 		t.Fatalf("%+v", st)
+	}
+}
+
+func TestRawNumericOwnershipIdentity(t *testing.T) {
+	id := func(n string) string {
+		raw := []byte(`{"n":[` + n + `]}`)
+		canon := canonRaw(raw)
+		if !json.Valid([]byte(canon)) || len(canon) > len(raw)+10 {
+			t.Fatalf("invalid canonical form %q", canon)
+		}
+		return (mentry{Kind: "raw", Key: []string{"k"}, Raw: raw}).id()
+	}
+	if id("10e999999999999999999999") != id("1e1000000000000000000000") || id("-0.00") != id("0") {
+		t.Fatal("equivalent spellings differ")
+	}
+	prefix := strings.Repeat("9", 400)
+	if id(prefix+"1") == id(prefix+"2") {
+		t.Fatal("distinct numbers share ownership")
+	}
+}
+
+func TestRawAndSetShareOwnership(t *testing.T) {
+	for _, rawFirst := range []bool{true, false} {
+		e := newEnv(t)
+		a, b := e.v2("pack-a", nil), e.v2("pack-b", nil)
+		raw := e.raw("model", `"\u0061"`)
+		plain := plan.JSONMerge{Path: e.p("settings.json"), Set: []plan.Entry{{Key: []string{"model"}, Value: "a"}}}
+		a.Merges = []plan.JSONMerge{plain}
+		b.Merges = []plan.JSONMerge{raw}
+		if rawFirst {
+			a.Merges, b.Merges = b.Merges, a.Merges
+		}
+		e.applyTwice(a)
+		if rawFirst {
+			// Earlier versions persisted a raw entry even for JSON strings.
+			m := readV2(t, e, e.gman())
+			m.Owners[a.Owner].Merges[0].Entries[0] = mentry{Kind: "raw", Key: []string{"model"}, Raw: []byte(`"a"`)}
+			data, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.write(e.gman(), string(data))
+		}
+		e.applyTwice(b)
+		if err := e.remove(a.StateDir, a.Owner)(); err != nil {
+			t.Fatal(err)
+		}
+		if e.settings()["model"] != "a" {
+			t.Fatal("shared setting lost")
+		}
+		if err := e.remove(b.StateDir, b.Owner)(); err != nil {
+			t.Fatal(err)
+		}
+		if exists(e.p("settings.json")) && e.settings()["model"] != nil {
+			t.Fatal("last owner left setting")
+		}
+	}
+}
+
+func TestRejectOverlappingSettingsAtomically(t *testing.T) {
+	for _, samePlan := range []bool{true, false} {
+		for _, parentFirst := range []bool{true, false} {
+			e := newEnv(t)
+			a, b := e.v2("pack-a", nil), e.v2("pack-b", map[string]string{"extra.md": "new"})
+			parent := e.raw("group", `{"child":"x"}`).Set[0]
+			child := plan.Entry{Key: []string{"group", "child"}, Value: "x"}
+			first, second := parent, child
+			if !parentFirst {
+				first, second = second, first
+			}
+			path := e.p("settings.json")
+			e.write(path, `{"unrelated":true}`)
+			b.Merges = []plan.JSONMerge{{Path: path, Set: []plan.Entry{second}}}
+			if samePlan {
+				b.Merges[0].Set = []plan.Entry{first, second}
+			} else {
+				a.Merges = []plan.JSONMerge{{Path: path, Set: []plan.Entry{first}}}
+			}
+			e.apply(a)
+			settings, state := e.read(path), e.read(e.gman())
+			err := e.applyErr(b)()
+			if err == nil || !strings.Contains(err.Error(), "overlapping settings keys") {
+				t.Fatalf("expected overlap conflict: %v", err)
+			}
+			if e.read(path) != settings || e.read(e.gman()) != state || exists(e.p("extra.md")) {
+				t.Fatal("rejected install mutated disk")
+			}
+		}
 	}
 }

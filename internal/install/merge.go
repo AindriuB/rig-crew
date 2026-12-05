@@ -48,21 +48,17 @@ func parseRaw(b []byte) (any, []byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	// Encoding what was just decoded cannot fail.
-	_ = enc.Encode(v)
+	if err := enc.Encode(normNums(v)); err != nil {
+		return nil, nil, err
+	}
 	return v, bytes.TrimSpace(buf.Bytes()), nil
 }
 
 // canonRaw returns the canonical form of stored JSON with numbers normalised
 // by value, so equal values give equal text, or the bytes as they are.
 func canonRaw(b []byte) string {
-	if v, _, err := parseRaw(b); err == nil {
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		// Encoding what was just decoded cannot fail.
-		_ = enc.Encode(normNums(v))
-		return string(bytes.TrimSpace(buf.Bytes()))
+	if _, canon, err := parseRaw(b); err == nil {
+		return string(canon)
 	}
 	return string(b)
 }
@@ -81,11 +77,27 @@ func valEq(a, b any) bool { return reflect.DeepEqual(normNums(a), normNums(b)) }
 func normNums(v any) any {
 	switch t := v.(type) {
 	case json.Number:
-		f, _, err := big.ParseFloat(string(t), 10, 1024, big.ToNearestEven)
-		if err != nil {
-			return t
+		// Strip decimal zeroes and adjust the exponent without expanding it.
+		mantissa, exponent, _ := strings.Cut(strings.ToLower(t.String()), "e")
+		var power big.Int
+		if exponent != "" {
+			power.SetString(exponent, 10)
 		}
-		return json.Number(f.Text('p', 0))
+		digits, negative := strings.CutPrefix(mantissa, "-")
+		whole, fraction, _ := strings.Cut(digits, ".")
+		digits = strings.TrimLeft(whole+fraction, "0")
+		if digits == "" {
+			return json.Number("0")
+		}
+		coefficient := strings.TrimRight(digits, "0")
+		power.Add(&power, big.NewInt(int64(len(digits)-len(coefficient)-len(fraction))))
+		if negative {
+			coefficient = "-" + coefficient
+		}
+		if power.Sign() != 0 {
+			coefficient += "e" + power.String()
+		}
+		return json.Number(coefficient)
 	case map[string]any:
 		m := make(map[string]any, len(t))
 		for k, x := range t {
@@ -278,6 +290,23 @@ func applyMerge(cur fstate, m plan.JSONMerge, rel string, own *mergeRec, others 
 		rec.Created = own.Created || !cur.exists
 		kept = slices.Clone(own.Entries)
 	}
+	// Treat raw JSON strings in older manifests exactly like string Set entries.
+	for i := range kept {
+		kept[i] = kept[i].asStringSet()
+	}
+	m.Set = slices.Clone(m.Set)
+	for i, e := range m.Set {
+		if e.Raw != nil && e.Value == "" {
+			entry := (mentry{Kind: "raw", Raw: e.Raw}).asStringSet()
+			if entry.Kind == "set" {
+				m.Set[i].Value = entry.Value
+				m.Set[i].Raw = nil
+			}
+		}
+	}
+	if bad := overlappingWrites(m, own, others); bad != "" {
+		return mergeResult{conflict: bad}
+	}
 	otherIDs := map[string]bool{}
 	for _, o := range others {
 		for _, e := range o.Entries {
@@ -387,6 +416,34 @@ func applyMerge(cur fstate, m plan.JSONMerge, rel string, own *mergeRec, others 
 		res.data = encodeJSON(root)
 	}
 	return res
+}
+
+// Reject whole-object ownership and ownership below it before applying any edits.
+func overlappingWrites(m plan.JSONMerge, own *mergeRec, others []*mergeRec) string {
+	var planned, recorded []mentry
+	for _, e := range m.Set {
+		planned = append(planned, mentry{Key: e.Key, Raw: e.Raw})
+	}
+	for _, e := range m.Append {
+		planned = append(planned, mentry{Key: e.Key})
+	}
+	recorded = append(recorded, own.entriesOrNil()...)
+	for _, r := range others {
+		recorded = append(recorded, r.Entries...)
+	}
+	ancestor := func(a, b mentry) bool {
+		raw := bytes.TrimSpace(a.Raw)
+		return len(raw) > 0 && raw[0] == '{' && len(a.Key) < len(b.Key) && slices.Equal(a.Key, b.Key[:len(a.Key)])
+	}
+	for _, e := range planned {
+		for _, old := range recorded {
+			if ancestor(e, old) || ancestor(old, e) {
+				return fmt.Sprintf("overlapping settings keys %q and %q", e.Key, old.Key)
+			}
+		}
+		recorded = append(recorded, e)
+	}
+	return ""
 }
 
 func setKind(e plan.Entry) string {
