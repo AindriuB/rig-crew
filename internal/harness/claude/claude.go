@@ -11,12 +11,10 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/AindriuB/rig-crew/internal/catalog"
 	"github.com/AindriuB/rig-crew/internal/frontmatter"
 	"github.com/AindriuB/rig-crew/internal/harness"
-	"github.com/AindriuB/rig-crew/internal/model"
 	"github.com/AindriuB/rig-crew/internal/plan"
 )
 
@@ -90,7 +88,7 @@ func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, er
 	}
 	p.Files = append(p.Files, plan.File{
 		Path: filepath.Join(root, "rules", "rig-crew-"+req.Pack.Name+".md"),
-		Data: []byte(alwaysSteering(req.Pack)),
+		Data: []byte(req.Pack.AlwaysSteering()),
 	})
 	for _, st := range req.Pack.Steering {
 		if st.Load != "always" {
@@ -125,23 +123,6 @@ func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, er
 	}
 	p.Merges = []plan.JSONMerge{m}
 	return p, nil
-}
-
-// alwaysSteering joins the bodies of the pack's always-loaded steering files.
-func alwaysSteering(p model.Pack) string {
-	var b strings.Builder
-	for _, st := range p.Steering {
-		if st.Load == "always" {
-			if b.Len() > 0 {
-				if !strings.HasSuffix(b.String(), "\n") {
-					b.WriteByte('\n')
-				}
-				b.WriteByte('\n')
-			}
-			b.WriteString(st.Body)
-		}
-	}
-	return b.String()
 }
 
 func renderAgent(c *catalog.Catalog, hfs fs.FS, models map[string]string, pins map[string]*string, agent string) ([]byte, error) {

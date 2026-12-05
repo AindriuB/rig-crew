@@ -317,9 +317,9 @@ func TestShipped_ProfilesValidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"developer", "tester"} {
+	for n, workflow := range map[string]string{"developer": "solo", "tester": "solo", "product-owner": "team-handoff", "tech-lead": "team-handoff"} {
 		pr, err := c.Profile(n)
-		if err != nil || pr.Workflow != "solo" || !reflect.DeepEqual(pr.Packs, []string{n}) || pr.Source != "catalog" {
+		if err != nil || pr.Workflow != workflow || !reflect.DeepEqual(pr.Packs, []string{n}) || pr.Source != "catalog" {
 			t.Fatalf("%s: %+v %v", n, pr, err)
 		}
 		p, _ := c.Pack(n)

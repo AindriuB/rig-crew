@@ -1,0 +1,5 @@
+{
+  "name": "tech-lead",
+  "packs": ["tech-lead"],
+  "workflow": "team-handoff"
+}

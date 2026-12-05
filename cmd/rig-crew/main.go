@@ -11,6 +11,7 @@ import (
 	crew "github.com/AindriuB/rig-crew"
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/harness/claude"
+	"github.com/AindriuB/rig-crew/internal/harness/codex"
 	"github.com/AindriuB/rig-crew/internal/rigcli"
 )
 
@@ -18,7 +19,7 @@ func main() {
 	d := deps{
 		HomeDir:  homeDir,
 		Content:  crew.Content(),
-		Registry: harness.NewRegistry(claude.New()),
+		Registry: harness.NewRegistry(claude.New(), codex.New()),
 		Rig:      rigcli.ExecRunner{Timeout: 30 * time.Second},
 	}
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr, d))

@@ -1,6 +1,8 @@
 // Package model holds the harness-neutral types the catalog loads.
 package model
 
+import "strings"
+
 // RigPolicy lists the rig command prefixes a pack may and may not run.
 type RigPolicy struct {
 	Allow []string
@@ -37,6 +39,23 @@ type Pack struct {
 	Workflows   []string
 	Rig         RigPolicy
 	Shell       ShellPolicy
+}
+
+// AlwaysSteering joins the bodies of the pack's always-loaded steering files.
+func (p Pack) AlwaysSteering() string {
+	var b strings.Builder
+	for _, st := range p.Steering {
+		if st.Load == "always" {
+			if b.Len() > 0 {
+				if !strings.HasSuffix(b.String(), "\n") {
+					b.WriteByte('\n')
+				}
+				b.WriteByte('\n')
+			}
+			b.WriteString(st.Body)
+		}
+	}
+	return b.String()
 }
 
 // IsRole reports whether the pack is a role pack, which is when Actor is set.

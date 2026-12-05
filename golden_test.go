@@ -11,6 +11,7 @@ import (
 	"github.com/AindriuB/rig-crew/internal/catalog"
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/harness/claude"
+	"github.com/AindriuB/rig-crew/internal/harness/codex"
 	"github.com/AindriuB/rig-crew/internal/plan"
 )
 
@@ -41,7 +42,11 @@ func dump(p plan.Plan) string {
 		fmt.Fprintf(&b, "\n== workflow %s %s\n%s", w.Name, n(w.Path), w.Data)
 	}
 	for _, e := range p.Exports {
-		fmt.Fprintf(&b, "\n== export %s=%s\n", e.Name, e.Value)
+		value := e.Value
+		if e.Name == "RIG_WORKFLOW" {
+			value = n(value)
+		}
+		fmt.Fprintf(&b, "\n== export %s=%s\n", e.Name, value)
 	}
 	for _, r := range p.Reports {
 		fmt.Fprintf(&b, "\n== report %s: %s\n", r.Code, r.Message)
@@ -54,13 +59,16 @@ func TestGolden_EveryRoleEveryHarness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := harness.NewRegistry(claude.New())
+	reg := harness.NewRegistry(claude.New(), codex.New())
 	for _, hn := range reg.Names() {
 		h, err := reg.Lookup(hn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, role := range c.RolePacks() {
+			if hn == "codex" && len(role.Agents) > 0 {
+				continue
+			}
 			for _, wn := range role.Workflows {
 				wf, err := c.Workflow(wn)
 				if err != nil {
