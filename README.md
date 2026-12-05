@@ -34,8 +34,8 @@ second time.
 
 ## Roles
 
-- `developer`: implements tasks one at a time. See [roles/developer/README.md](roles/developer/README.md).
-- `tester`: runs builds and suites and reports results. See [roles/tester/README.md](roles/tester/README.md).
+- `developer`: implements tasks one at a time. See [packs/developer/README.md](packs/developer/README.md).
+- `tester`: runs builds and suites and reports results. See [packs/tester/README.md](packs/tester/README.md).
 
 - `product-owner` and `tech-lead`: collaborate on one item using the
   [team-handoff pilot](docs/examples/team-handoff.md) (Rig 1.1.0+, Codex planning and Claude delivery).
@@ -99,3 +99,9 @@ RIG_WORKFLOW=/absolute/path/to/home/.rig/workflows/<name>.json
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Migrating a roles overlay
+
+Move each directory from `roles/` to `packs/` and rename `role.json` to `pack.json`.
+Replace `"rules": "RULES.md"` with `"steering": [{"file": "RULES.md", "load": "always"}]`.
+Use the filename from your original `rules` field and keep that Markdown file alongside `pack.json`.

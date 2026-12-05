@@ -19,7 +19,7 @@ func (*Harness) Root(s plan.Scope) string { return filepath.Join(s.Base, ".agent
 
 func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, error) {
 	root := h.Root(req.Scope)
-	role := req.Role
+	role := req.Pack
 	p := plan.Plan{Harness: h.Name(), Role: role.Name, Scope: req.Scope, Root: root}
 	if len(role.Agents) > 0 {
 		return p, fmt.Errorf("codex: role %q needs agents; this adapter only supports skills-only roles", role.Name)
@@ -39,11 +39,16 @@ func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, er
 		"Use this role only for planning. Before Rig commands in each shell invocation, set "+
 		"RIG_ACTOR=%q and RIG_WORKFLOW=\"$HOME/.rig/workflows/%s.json\". "+
 		"Use the same environment for delegated skill steps; do not assume an earlier shell export persists.\n\n%s",
-		name, role.Description, role.Actor, req.Workflow.Name, role.Rules)
+		name, role.Description, role.Actor, req.Workflow.Name, role.AlwaysSteering())
 	p.Files = append(p.Files, plan.File{Path: filepath.Join(root, "skills", name, "SKILL.md"), Data: []byte(entry)})
 	sort.Slice(p.Files, func(i, j int) bool { return p.Files[i].Path < p.Files[j].Path })
 	p.Workflow = &plan.WorkflowFile{Name: req.Workflow.Name, Path: wfPath, Data: req.Workflow.Data}
 	p.Exports = []plan.EnvVar{{Name: "RIG_WORKFLOW", Value: wfPath}, {Name: "RIG_ACTOR", Value: role.Actor}}
 	p.Reports = []plan.Report{{Code: "policy-not-enforced", Message: "Codex role instructions do not enforce Crew command permissions; Rig still checks workflow transitions."}}
+	for _, st := range role.Steering {
+		if st.Load != "always" {
+			p.Reports = append(p.Reports, plan.Report{Code: "steering-not-rendered", Message: fmt.Sprintf("pack %q: Codex skipped %q (load %s)", role.Name, st.File, st.Load)})
+		}
+	}
 	return p, nil
 }

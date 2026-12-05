@@ -1,16 +1,16 @@
 {
-  "name": "product-owner",
-  "description": "Defines the outcome, acceptance criteria and business decisions for one shared item.",
-  "actor": "product-owner",
+  "name": "tech-lead",
+  "description": "Adds technical design and returns user-facing trade-offs to Product before handoff.",
+  "actor": "tech-lead",
   "minRig": "1.1.0",
-  "rules": "RULES.md",
+  "steering": [{"file": "RULES.md", "load": "always"}],
   "workflows": [
     "team-handoff"
   ],
   "agents": [],
   "skills": [
-    "discover",
-    "requirements"
+    "tech-shape",
+    "decision-record"
   ],
   "rig": {
     "allow": [
@@ -21,8 +21,7 @@
       "finding list",
       "note list",
       "workflow show",
-      "finding set",
-      "note add"
+      "finding add"
     ],
     "deny": []
   },
