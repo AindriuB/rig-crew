@@ -307,7 +307,7 @@ func TestValidatePackDir(t *testing.T) {
 func TestOverlay_RolesFolderIsAnError(t *testing.T) {
 	ov := fstest.MapFS{"roles/x/role.json": {Data: []byte("{}")}}
 	_, err := catalog.Load(base(), &catalog.Overlay{FS: ov, Dir: "ov"})
-	if err == nil || !strings.Contains(err.Error(), "packs/") || !strings.Contains(err.Error(), filepath.Join("ov", "roles")) {
+	if err == nil || !strings.Contains(err.Error(), "rename role.json to pack.json") || !strings.Contains(err.Error(), `replace "rules": "RULES.md" with "steering": [{"file": "RULES.md", "load": "always"}]`) || !strings.Contains(err.Error(), filepath.Join("ov", "roles")) {
 		t.Fatalf("got %v", err)
 	}
 }

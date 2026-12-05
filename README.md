@@ -99,3 +99,9 @@ RIG_WORKFLOW=/absolute/path/to/home/.rig/workflows/<name>.json
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Migrating a roles overlay
+
+Move each directory from `roles/` to `packs/` and rename `role.json` to `pack.json`.
+Replace `"rules": "RULES.md"` with `"steering": [{"file": "RULES.md", "load": "always"}]`.
+Use the filename from your original `rules` field and keep that Markdown file alongside `pack.json`.

@@ -95,7 +95,7 @@ func Load(base fs.FS, overlay *Overlay, opts ...Option) (*Catalog, error) {
 	srcs = append(srcs, b)
 	if overlay != nil {
 		if _, err := fs.Stat(overlay.FS, "roles"); err == nil {
-			return nil, fmt.Errorf("%s: roles/ was renamed to packs/; move each folder to packs/ and rename role.json to pack.json", filepath.Join(overlay.Dir, "roles"))
+			return nil, fmt.Errorf("%s: roles/ was renamed to packs/; move each folder to packs/ and rename role.json to pack.json; replace \"rules\": \"RULES.md\" with \"steering\": [{\"file\": \"RULES.md\", \"load\": \"always\"}], using your existing rules filename", filepath.Join(overlay.Dir, "roles"))
 		}
 		ov, err := readSource(overlay.FS, overlay.Dir, overlay.Dir)
 		if err != nil {

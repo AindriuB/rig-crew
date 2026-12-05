@@ -132,6 +132,12 @@ func alwaysSteering(p model.Pack) string {
 	var b strings.Builder
 	for _, st := range p.Steering {
 		if st.Load == "always" {
+			if b.Len() > 0 {
+				if !strings.HasSuffix(b.String(), "\n") {
+					b.WriteByte('\n')
+				}
+				b.WriteByte('\n')
+			}
 			b.WriteString(st.Body)
 		}
 	}

@@ -375,3 +375,17 @@ func TestRender_ReportsSteeringItDoesNotRender(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderAlwaysSteeringBoundaries(t *testing.T) {
+	c := fixture(t, nil)
+	req := request(t, c, false, "")
+	req.Pack.Steering = []model.Steering{{Load: "always", Body: "first"}}
+	rules := func() string { return file(t, render(t, c, req), "/rules/rig-crew-dev.md") }
+	if got := rules(); got != "first" {
+		t.Fatalf("single file: %q", got)
+	}
+	req.Pack.Steering = append(req.Pack.Steering, model.Steering{Load: "always", Body: "# Second"})
+	if got := rules(); got != "first\n\n# Second" {
+		t.Fatalf("joined files: %q", got)
+	}
+}
