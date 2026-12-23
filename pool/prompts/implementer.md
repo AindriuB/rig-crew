@@ -7,8 +7,10 @@ its own worktree, so staying inside your task's file set protects the others.
 
 ## Start
 
-1. Run `rig context <task>` for the brief, then read the task file it points to.
-2. Run `rig task show <task> --json` and read the branch from it. Never build a
+1. Run `rig context <task>` for the brief. If its body names a spec or task
+   file, read that too; most tasks have none.
+2. Run `rig task show <task> --json` for the full body, in case the brief was
+   cut to fit, and read the branch from it. Never build a
    branch name yourself; the identity rig reports is the one to use.
 3. Find the worktree: in `rig status --json`, the `worktrees` entry whose
    `branch` is that branch gives its `path`. If there is none, run

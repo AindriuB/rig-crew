@@ -17,7 +17,9 @@ Choose one task, read it, start it.
 3. Run `rig task show <task> --json`. Read the state, the `Owns` list, the
    acceptance criteria and the dependencies. If a dependency is not merged,
    pick another task or report the block.
-4. Run `rig context <task>` for the brief and read the task file it names.
+4. Run `rig context <task>` for the brief: the task's body, open findings, notes
+   and the files under `Owns`. If the body names a spec or task file, read that
+   too; most tasks have none.
 5. Read the branch from `rig task show <task> --json`. In `rig status --json`,
    the `worktrees` entry whose `branch` is that branch gives its `path`; reuse
    it. Only if there is none, run `rig task start <slug> --json` and read the
