@@ -1,0 +1,19 @@
+harness: claude
+role: 
+scope: global
+root: /home/u/.claude
+
+== merge /home/u/.claude/settings.json
+append permissions.allow Bash(rig finding add *)
+append permissions.allow Bash(rig finding list *)
+append permissions.allow Bash(rig note list *)
+append permissions.allow Bash(rig task list *)
+append permissions.allow Bash(rig task move *)
+append permissions.allow Bash(rig task set *)
+append permissions.allow Bash(rig task show *)
+append permissions.allow Bash(rig workflow show *)
+set enabledPlugins.tech-lead@rig-crew-tech-lead true
+set env.RIG_WORKFLOW /home/u/.rig/workflows/team-handoff.json
+set env.RIG_ACTOR tech-lead
+
+== workflow team-handoff /home/u/.rig/workflows/team-handoff.json

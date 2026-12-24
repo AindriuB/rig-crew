@@ -1,0 +1,9 @@
+harness: claude
+role: 
+scope: project
+root: /home/u/.rig-crew/claude
+
+== file /home/u/.rig-crew/claude/sessions/golden.json
+{"extraKnownMarketplaces":{"rig-crew-product-owner":{"source":{"source":"directory","path":"/home/u/.rig-crew/claude/product-owner"}}},"enabledPlugins":{"product-owner@rig-crew-product-owner":true},"permissions":{"allow":["Bash(rig finding list *)","Bash(rig finding set *)","Bash(rig note add *)","Bash(rig note list *)","Bash(rig task list *)","Bash(rig task move *)","Bash(rig task set *)","Bash(rig task show *)","Bash(rig workflow show *)"],"deny":[]},"env":{"RIG_ACTOR":"product-owner","RIG_WORKFLOW":"/home/u/.rig/workflows/team-handoff.json"}}
+
+== workflow team-handoff /home/u/.rig/workflows/team-handoff.json

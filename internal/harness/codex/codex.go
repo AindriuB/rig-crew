@@ -2,6 +2,7 @@
 package codex
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -16,6 +17,22 @@ type Harness struct{}
 func New() *Harness                       { return &Harness{} }
 func (*Harness) Name() string             { return "codex" }
 func (*Harness) Root(s plan.Scope) string { return filepath.Join(s.Base, ".agents") }
+
+// RenderPack is not supported: packs are not rendered for Codex yet.
+func (*Harness) RenderPack(*catalog.Catalog, harness.PackRequest) (plan.Plan, error) {
+	return plan.Plan{}, fmt.Errorf("codex: installing a pack is not supported: %w", errors.ErrUnsupported)
+}
+
+// Registration reports that Codex registers nothing.
+func (*Harness) Registration(string, plan.Scope) (plan.Plan, bool) { return plan.Plan{}, false }
+
+// RenderActivation is not supported.
+func (*Harness) RenderActivation(*catalog.Catalog, harness.ActivationRequest) (plan.Plan, error) {
+	return plan.Plan{}, fmt.Errorf("codex: activating packs is not supported: %w", errors.ErrUnsupported)
+}
+
+// SessionArgs adds nothing.
+func (*Harness) SessionArgs(plan.Plan) []string { return nil }
 
 func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, error) {
 	root := h.Root(req.Scope)
