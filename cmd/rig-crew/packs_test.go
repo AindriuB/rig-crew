@@ -313,6 +313,8 @@ func TestInstallPack_CapabilityOnlySkipsRigCheck(t *testing.T) {
 	if len(e.fake.Calls) != 0 {
 		t.Fatalf("rig called: %v", e.fake.Calls)
 	}
+	// With a role pack, the capability pack's minRig counts too.
+	e.refused(t, 1, []string{"9.0.0"}, "install", "developer", "app")
 }
 
 func TestInstallPack_DryRunAndReports(t *testing.T) {
