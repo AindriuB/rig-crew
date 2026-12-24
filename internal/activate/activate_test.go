@@ -260,3 +260,19 @@ func TestCompose_UnknownNamesWrapErrNotFound(t *testing.T) {
 		t.Errorf("profile naming a missing pack: %v", err)
 	}
 }
+
+func TestCompose_DenyOverlappingRigShellAllow(t *testing.T) {
+	packs := func(deny, shell string) *catalog.Catalog {
+		return load(t, []obj{
+			capability("aa", obj{"rig": rig(nil, []string{deny})}),
+			capability("zz", obj{"shell": obj{"allow": []string{shell}}}),
+		}, profile("p", "", "aa", "zz"))
+	}
+	for _, tc := range []struct{ deny, shell string }{
+		{"pr open", "rig pr open"}, {"pr open", "rig pr"}, {"pr open", "rig"}, {"pr", "rig pr open"},
+	} {
+		e := refused[*OverlapError](t, packs(tc.deny, tc.shell), "p")
+		equal(t, "error", *e, OverlapError{DenyPack: "aa", Deny: tc.deny, AllowPack: "zz", Allow: tc.shell})
+	}
+	composed(t, packs("pr open", "right pr open"), "p")
+}
