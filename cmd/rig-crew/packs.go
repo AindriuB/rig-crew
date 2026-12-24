@@ -431,7 +431,16 @@ func runPackAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if err != nil {
 		return fail(err)
 	}
-	pack, files, err := c.ValidatePackDir(os.DirFS(dir), filepath.Base(dir))
+	// A root, unlike os.DirFS, does not follow a link out of the folder, one made after the check included.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fail(fmt.Errorf("pack folder %s: %w", dir, err))
+	}
+	defer root.Close()
+	if err := refuseLinks(root.FS(), dir); err != nil {
+		return fail(err)
+	}
+	pack, files, err := c.ValidatePackDir(root.FS(), filepath.Base(dir))
 	if err != nil {
 		return fail(fmt.Errorf("pack folder %s: %w", dir, err))
 	}
@@ -449,6 +458,25 @@ func runPackAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		return fail(err)
 	}
 	return printResult(stdout, stderr, *f.json, res, plan.Plan{})
+}
+
+// refuseLinks fails on anything in the pack folder that is not a regular file or a folder.
+func refuseLinks(fsys fs.FS, dir string) error {
+	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return fmt.Errorf("pack folder %s: %w", dir, err)
+		case p != "." && d.Name() == ".git": // never copied
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+		case d.Type()&fs.ModeSymlink != 0:
+			return fmt.Errorf("%s is a symlink; a pack may hold only files and folders", filepath.Join(dir, p))
+		case !d.IsDir() && !d.Type().IsRegular():
+			return fmt.Errorf("%s is not a regular file or folder", filepath.Join(dir, p))
+		}
+		return nil
+	})
 }
 
 type packOut struct {

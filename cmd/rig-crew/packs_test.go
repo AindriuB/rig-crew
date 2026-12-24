@@ -680,3 +680,43 @@ func TestInstallPack_SharedActionsAndReportsAppearOnce(t *testing.T) {
 		t.Fatalf("settings listed %d times", n)
 	}
 }
+
+func TestPackAdd_RefusesLinksInThePack(t *testing.T) {
+	steering := map[string]any{"steering": []map[string]string{{"file": "RULES.md", "load": "always"}}}
+	for _, c := range []struct{ name, entry string }{
+		{"steering file", "RULES.md"},
+		{"pack.json", "pack.json"},
+		{"folder", filepath.Join("skills", "helper")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			dir := capPack(t, "linked", nil, steering)
+			writeFile(t, filepath.Join(dir, "RULES.md"), "rules")
+			writeFile(t, filepath.Join(dir, "skills", "helper", "SKILL.md"), "---\nname: helper\ndescription: d\n---\nbody\n")
+			// The link points at the same content outside the folder, so only the link is wrong.
+			entry, outside := filepath.Join(dir, c.entry), filepath.Join(t.TempDir(), "outside")
+			if err := os.Rename(entry, outside); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, entry); err != nil {
+				t.Skipf("symlink unsupported: %v", err)
+			}
+			e.refused(t, 1, []string{entry + " is a symlink"}, "pack", "add", dir)
+			if exists(filepath.Join(e.home, ".rig-crew", "packs")) {
+				t.Fatal("wrote a pack")
+			}
+		})
+	}
+}
+
+func TestPackAdd_TakesALinkedPackFolder(t *testing.T) {
+	e := newEnv(t)
+	link := filepath.Join(t.TempDir(), "mine")
+	if err := os.Symlink(capPack(t, "mine", nil, nil), link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	e.ok(t, "pack", "add", link)
+	if !exists(filepath.Join(e.home, ".rig-crew", "packs", "mine", "pack.json")) {
+		t.Fatal("not copied")
+	}
+}
