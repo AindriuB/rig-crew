@@ -523,7 +523,7 @@ func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 			}
 		}
 	})
-	t.Run("global with an off item fails",func(t *testing.T) {
+	t.Run("global with an off item fails", func(t *testing.T) {
 		req := activation(t, c, "global", homeScope)
 		req.Off = []harness.OffPack{off("ui", homeScope)}
 		p, err := claude.New().RenderActivation(c, req)
