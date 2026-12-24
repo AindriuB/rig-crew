@@ -60,7 +60,7 @@ says `solo`. Otherwise you are not in solo mode.
 In solo mode there is no review to post. Once step 5 has confirmed the head is
 unchanged and the pull request is still open, add each finding directly:
 
-`rig finding add <task> --severity <S> --summary '<text>' --path <path:line> --field by=tester`
+`rig finding add <task> --severity <S> --summary '<text>' --path <path:line> --field by=tester --actor tester`
 
 Leave out `--path <path:line>` when the finding has no location (`-`).
 

@@ -27,7 +27,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{home: t.TempDir(), proj: t.TempDir(), fake: rigcli.NewFake()}
-	e.fake.On([]string{"rig", "version"}, rigcli.Output{Stdout: []byte("0.5.0\n")}, nil)
+	e.fake.On([]string{"rig", "version"}, rigcli.Output{Stdout: []byte("0.6.0\n")}, nil)
 	return e
 }
 

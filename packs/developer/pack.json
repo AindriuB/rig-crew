@@ -2,7 +2,7 @@
   "name": "developer",
   "description": "Implements tasks with test-driven development, reviews them and ships the pull request.",
   "actor": "developer",
-  "minRig": "0.5.0",
+  "minRig": "0.6.0",
   "steering": [{"file": "RULES.md", "load": "always"}],
   "workflows": [
     "solo"
@@ -39,10 +39,6 @@
       "workflow show"
     ],
     "deny": [
-      "tracker push",
-      "task new",
-      "tracker pull",
-      "tracker report",
       "task finish"
     ]
   },
