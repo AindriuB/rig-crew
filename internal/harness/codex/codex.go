@@ -24,7 +24,7 @@ func (*Harness) RenderPack(*catalog.Catalog, harness.PackRequest) (plan.Plan, er
 }
 
 // Registration reports that Codex registers nothing.
-func (*Harness) Registration(string, plan.Scope) (plan.Plan, bool) { return plan.Plan{}, false }
+func (*Harness) Registration(string, string) (plan.Plan, bool) { return plan.Plan{}, false }
 
 // RenderActivation is not supported.
 func (*Harness) RenderActivation(*catalog.Catalog, harness.ActivationRequest) (plan.Plan, error) {

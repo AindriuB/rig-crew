@@ -110,23 +110,19 @@ func TestGolden_ClaudePackInstalls(t *testing.T) {
 	}
 	h := claude.New()
 	for _, pack := range c.Packs() {
-		for _, global := range []bool{false, true} {
-			s := goldenScope(global)
-			p, err := h.RenderPack(c, harness.PackRequest{Pack: pack, Scope: s})
-			if err != nil {
-				t.Fatalf("%s %s: %v", pack.Name, s.Name(), err)
-			}
-			reg, ok := h.Registration(pack.Name, s)
-			if !ok {
-				t.Fatalf("%s %s: no registration", pack.Name, s.Name())
-			}
-			checkGolden(t, dump(p)+"\n== registration "+reg.Owner+"\n"+dump(reg), "claude", pack.Name, "install-"+s.Name()+".txt")
+		p, err := h.RenderPack(c, harness.PackRequest{Pack: pack, Home: goldenHome})
+		if err != nil {
+			t.Fatalf("%s: %v", pack.Name, err)
 		}
+		reg, ok := h.Registration(pack.Name, goldenHome)
+		if !ok {
+			t.Fatalf("%s: no registration", pack.Name)
+		}
+		checkGolden(t, dump(p)+"\n== registration "+reg.Owner+"\n"+dump(reg), "claude", pack.Name, "install-global.txt")
 	}
 }
 
-// profileRequest composes a shipped profile: its packs and what they require,
-// all installed globally.
+// profileRequest composes a shipped profile: its packs and what they require.
 func profileRequest(t *testing.T, c *catalog.Catalog, pr model.Profile) harness.ActivationRequest {
 	t.Helper()
 	req := harness.ActivationRequest{Profiles: []string{pr.Name}, SessionName: "golden"}
@@ -143,7 +139,7 @@ func profileRequest(t *testing.T, c *catalog.Catalog, pr model.Profile) harness.
 			t.Fatal(err)
 		}
 		queue = append(queue, p.Requires...)
-		req.Packs = append(req.Packs, harness.ActivePack{Pack: p, Scope: goldenScope(true)})
+		req.Packs = append(req.Packs, p)
 		req.Allow = append(req.Allow, p.Rig.Allow...)
 		req.Deny = append(req.Deny, p.Rig.Deny...)
 		req.ShellAllow = append(req.ShellAllow, p.Shell.Allow...)

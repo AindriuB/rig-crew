@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +16,7 @@ import (
 	"github.com/AindriuB/rig-crew/internal/harness/claude"
 	"github.com/AindriuB/rig-crew/internal/install"
 	"github.com/AindriuB/rig-crew/internal/plan"
+	"github.com/AindriuB/rig-crew/internal/rigcli"
 )
 
 func writeFile(t *testing.T, path, data string) {
@@ -177,8 +177,7 @@ func TestInstallPack_RegistrationIsTheOnlySettingsChange(t *testing.T) {
 	writeFile(t, filepath.Join(e.proj, ".claude", "settings.local.json"), `{"model": "y"}`)
 	writeFile(t, filepath.Join(e.proj, ".claude", "settings.json"), `{"model": "z"}`)
 	projClaude := snapshot(t, filepath.Join(e.proj, ".claude"))
-	e.ok(t, "install", "developer")
-	e.ok(t, "install", "tester", "--project", e.proj)
+	e.ok(t, "install", "developer", "tester")
 
 	var got, want map[string]any
 	if err := json.Unmarshal([]byte(readFile(t, e.userSettings())), &got); err != nil {
@@ -209,8 +208,7 @@ func TestInstallPack_InterruptedBeforeRegistrationConverges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope := plan.Scope{Global: true, Base: e.home, Home: e.home}
-	p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pack, Scope: scope, ScopeFS: os.DirFS(e.home)})
+	p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pack, Home: e.home, HomeFS: os.DirFS(e.home)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +231,6 @@ func TestInstallPack_RefusedRegistrationWritesNothing(t *testing.T) {
 	e := newEnv(t)
 	writeFile(t, e.userSettings(), "not json")
 	e.refused(t, 1, []string{e.userSettings()}, "install", "developer")
-	e.refused(t, 1, []string{e.userSettings()}, "install", "developer", "--project", e.proj)
 }
 
 func TestInstallPack_ChangedFileWritesNothing(t *testing.T) {
@@ -251,70 +248,33 @@ func TestInstallPack_SymlinkedClaudeDirWritesNothing(t *testing.T) {
 		t.Skipf("symlink unsupported: %v", err)
 	}
 	before := snapshot(t, e.proj, target)
-	for _, extra := range [][]string{nil, {"--project", e.proj}} {
-		code, _, errs := e.run(append([]string{"install", "developer"}, extra...)...)
-		if code != 1 || !strings.Contains(errs, "symlink") || strings.Contains(errs, "try --project") {
-			t.Fatalf("%v: code=%d err=%q", extra, code, errs)
-		}
+	code, _, errs := e.run("install", "developer")
+	if code != 1 || !strings.Contains(errs, "symlink") || strings.Contains(errs, "try --project") {
+		t.Fatalf("code=%d err=%q", code, errs)
 	}
 	if exists(filepath.Join(e.home, ".rig-crew")) || !reflect.DeepEqual(before, snapshot(t, e.proj, target)) {
 		t.Fatal("wrote something")
 	}
 }
 
-func TestInstallPack_GlobalAndProjectRegistrationsCoexist(t *testing.T) {
-	e := newEnv(t)
-	e.ok(t, "install", "developer")
-	global := readFile(t, e.userSettings())
-	globalFiles := snapshot(t, manifestOf(e.home))
-	e.ok(t, "install", "developer", "--project", e.proj)
-	got := e.marketplaces(t)
-	if len(got) != 2 || got[0] != "rig-crew-developer" || !strings.HasPrefix(got[1], "rig-crew-developer-") {
-		t.Fatalf("marketplaces %v", got)
-	}
-	if !exists(filepath.Join(manifestOf(e.proj), "developer")) || !reflect.DeepEqual(globalFiles, snapshot(t, manifestOf(e.home))) {
-		t.Fatal("project install touched the global files")
-	}
-	var before, after struct {
-		M map[string]any `json:"extraKnownMarketplaces"`
-	}
-	if json.Unmarshal([]byte(global), &before) != nil || json.Unmarshal([]byte(readFile(t, e.userSettings())), &after) != nil {
-		t.Fatal("settings")
-	}
-	if !reflect.DeepEqual(before.M["rig-crew-developer"], after.M["rig-crew-developer"]) {
-		t.Fatal("global registration changed")
-	}
-	both := readFile(t, e.userSettings())
-	e.ok(t, "install", "developer")
-	if readFile(t, e.userSettings()) != both {
-		t.Fatal("global rerun changed the project's registration")
-	}
-}
-
-func TestInstallPack_RefusesHomeAsProject(t *testing.T) {
-	e := newEnv(t)
-	e.ok(t, "install", "developer")
-	link := filepath.Join(t.TempDir(), "home")
-	paths := []string{e.home, e.home + string(filepath.Separator)}
-	if err := os.Symlink(e.home, link); err == nil {
-		paths = append(paths, link)
-	}
-	for _, p := range paths {
-		e.refused(t, 2, []string{"--global"}, "install", "developer", "--project", p)
-		e.refused(t, 2, []string{"--global"}, "uninstall", "developer", "--project", p)
-	}
-}
-
 func TestInstallPack_UsageErrors(t *testing.T) {
 	e := newEnv(t)
-	for _, args := range [][]string{
-		{"install"},
-		{"install", "developer", "--global", "--project", e.proj},
-		{"install", "developer", "--project", ""},
-		{"uninstall"},
-		{"uninstall", "developer", "--global", "--project", e.proj},
-	} {
-		e.refused(t, 2, nil, args...)
+	e.refused(t, 2, nil, "install")
+	e.refused(t, 2, nil, "uninstall")
+}
+
+func TestInstallPack_RefusesProject(t *testing.T) {
+	e := newEnv(t)
+	e.ok(t, "install", "developer")
+	for _, name := range []string{"install", "uninstall"} {
+		for _, extra := range [][]string{
+			{"--project", e.proj},
+			{"--project", e.home},
+			{"--project", ""},
+			{"--global", "--project", e.proj},
+		} {
+			e.refused(t, 2, []string{"rig-crew use <profile> --project DIR"}, append([]string{name, "developer"}, extra...)...)
+		}
 	}
 }
 
@@ -332,6 +292,18 @@ func TestInstallPack_RigTooOldForHighestMinRig(t *testing.T) {
 	})
 	e.ok(t, "pack", "add", dir)
 	e.refused(t, 1, []string{"9.1.0"}, "install", "developer", "newer")
+}
+
+func TestInstallPack_MinRigComparesByNumber(t *testing.T) {
+	e := newEnv(t)
+	for name, min := range map[string]string{"older": "0.9.0", "newer": "0.10.0"} {
+		e.ok(t, "pack", "add", capPack(t, name, nil, map[string]any{
+			"actor": name, "minRig": min, "workflows": []string{"solo"}, "agents": []string{}, "skills": []string{},
+			"rig": map[string]any{"allow": []string{}, "deny": []string{}}, "shell": map[string]any{"allow": []string{}},
+		}))
+	}
+	e.fake.On([]string{"rig", "version"}, rigcli.Output{Stdout: []byte("0.9.5\n")}, nil)
+	e.refused(t, 1, []string{"0.10.0"}, "install", "older", "newer")
 }
 
 func TestInstallPack_CapabilityOnlySkipsRigCheck(t *testing.T) {
@@ -398,13 +370,9 @@ func TestPackAdd_InvalidFolderRefused(t *testing.T) {
 	e.refused(t, 2, nil, "pack", "bogus")
 }
 
-func TestPackList_ShowsKindSourceAndScopes(t *testing.T) {
-	e := newEnv(t)
-	e.addPacks(t)
-	e.ok(t, "install", "developer")
-	e.ok(t, "install", "base", "--project", e.proj)
-	// Only an activated project is listed in the global state.
-	e.activate(t, "project", "base")
+// packList runs pack list --json and indexes the packs by name.
+func (e *env) packList(t *testing.T) map[string]packOut {
+	t.Helper()
 	out, _ := e.ok(t, "pack", "list", "--json")
 	var got packListOut
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
@@ -414,20 +382,56 @@ func TestPackList_ShowsKindSourceAndScopes(t *testing.T) {
 	for _, p := range got.Packs {
 		by[p.Name] = p
 	}
-	want := map[string]packOut{
-		"developer": {Name: "developer", Kind: "role", Source: "catalog", Installed: []installedOut{{Scope: "global", Harness: "claude"}}},
-		"tester":    {Name: "tester", Kind: "role", Source: "catalog", Installed: []installedOut{}},
-		"base":      {Name: "base", Kind: "capability", Source: "user", Installed: []installedOut{{Scope: "project", Project: e.proj, Harness: "claude"}}},
-		"app":       {Name: "app", Kind: "capability", Source: "user", Installed: []installedOut{}},
+	return by
+}
+
+func TestPackList_ShowsKindSourceAndHarness(t *testing.T) {
+	e := newEnv(t)
+	e.addPacks(t)
+	e.ok(t, "install", "developer", "base")
+	got := e.packList(t)
+	for _, w := range []packOut{
+		{Name: "developer", Kind: "role", Source: "catalog", Installed: []string{"claude"}, InCatalog: true},
+		{Name: "tester", Kind: "role", Source: "catalog", Installed: []string{}, InCatalog: true},
+		{Name: "base", Kind: "capability", Source: "user", Installed: []string{"claude"}, InCatalog: true},
+		{Name: "app", Kind: "capability", Source: "user", Installed: []string{}, InCatalog: true},
+	} {
+		if !reflect.DeepEqual(got[w.Name], w) {
+			t.Errorf("%s: %+v want %+v", w.Name, got[w.Name], w)
+		}
 	}
-	for n, w := range want {
-		if !reflect.DeepEqual(by[n], w) {
-			t.Errorf("%s: %+v want %+v", n, by[n], w)
+	if text, _ := e.ok(t, "pack", "list"); !strings.Contains(text, "capability") || !strings.Contains(text, "claude") {
+		t.Fatalf("text %q", text)
+	}
+	e.refused(t, 2, nil, "pack", "list", "--project", e.proj)
+}
+
+// overlay writes an overlay folder holding ov, which requires ovbase.
+func overlay(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "packs", "ovbase", "pack.json"), `{"name":"ovbase","description":"d"}`)
+	writeFile(t, filepath.Join(dir, "packs", "ov", "pack.json"), `{"name":"ov","description":"d","requires":["ovbase"]}`)
+	return dir
+}
+
+func TestPackList_InstalledPackNotInTheCatalog(t *testing.T) {
+	e := newEnv(t)
+	e.ok(t, "pack", "add", capPack(t, "mine", nil, nil))
+	e.ok(t, "install", "mine")
+	e.ok(t, "install", "ov", "--from", overlay(t))
+	if err := os.RemoveAll(filepath.Join(e.home, ".rig-crew", "packs", "mine")); err != nil {
+		t.Fatal(err)
+	}
+	got := e.packList(t)
+	for _, n := range []string{"ov", "ovbase", "mine"} {
+		if p := got[n]; p.InCatalog || !reflect.DeepEqual(p.Installed, []string{"claude"}) {
+			t.Errorf("%s: %+v", n, p)
 		}
 	}
 	text, _ := e.ok(t, "pack", "list")
-	if !strings.Contains(text, e.proj) || !strings.Contains(text, "capability") {
-		t.Fatalf("text %q", text)
+	if n := strings.Count(text, "not in the catalog"); n != 3 {
+		t.Fatalf("marked %d times: %q", n, text)
 	}
 }
 
@@ -530,31 +534,13 @@ func TestUninstallPack_RemovesAndRerunIsRefused(t *testing.T) {
 func TestUninstallPack_InterruptedAfterRegistrationConverges(t *testing.T) {
 	e := newEnv(t)
 	e.ok(t, "install", "developer")
-	reg, _ := claude.New().Registration("developer", plan.Scope{Global: true, Base: e.home, Home: e.home})
+	reg, _ := claude.New().Registration("developer", e.home)
 	if _, err := install.Remove(context.Background(), e.home, reg.StateDir, reg.Owner, install.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	e.ok(t, "uninstall", "developer")
 	if exists(filepath.Join(manifestOf(e.home), "developer")) {
 		t.Fatal("files remain")
-	}
-}
-
-func TestUninstallPack_KeepsTheOtherScopesRegistration(t *testing.T) {
-	e := newEnv(t)
-	e.ok(t, "install", "developer")
-	e.ok(t, "install", "developer", "--project", e.proj)
-	e.ok(t, "uninstall", "developer", "--project", e.proj)
-	if got := e.marketplaces(t); !reflect.DeepEqual(got, []string{"rig-crew-developer"}) {
-		t.Fatalf("marketplaces %v", got)
-	}
-	if exists(filepath.Join(manifestOf(e.proj), "developer")) || !exists(filepath.Join(manifestOf(e.home), "developer")) {
-		t.Fatal("wrong files removed")
-	}
-	e.ok(t, "install", "developer", "--project", e.proj)
-	e.ok(t, "uninstall", "developer", "--global")
-	if got := e.marketplaces(t); len(got) != 1 || !strings.HasPrefix(got[0], "rig-crew-developer-") {
-		t.Fatalf("marketplaces %v", got)
 	}
 }
 
@@ -599,6 +585,52 @@ func TestUninstallPack_RefusedWhileRequired(t *testing.T) {
 	}
 }
 
+func TestUninstallPack_UnknownInstalledPackBlocksOthers(t *testing.T) {
+	e := newEnv(t)
+	dir := overlay(t)
+	e.ok(t, "install", "ov", "--from", dir)
+	e.refused(t, 1, []string{`"ov"`, "not in the catalog", "--from DIR"}, "uninstall", "ovbase")
+	e.refused(t, 1, []string{`required by installed pack "ov"`}, "uninstall", "ovbase", "--from", dir)
+	e.ok(t, "uninstall", "ovbase", "ov")
+	if got := e.marketplaces(t); len(got) != 0 {
+		t.Fatalf("marketplaces %v", got)
+	}
+}
+
+// What a gone pack required is unknown, so it blocks the others, not itself.
+func TestUninstallPack_PackGoneFromTheCatalog(t *testing.T) {
+	e := newEnv(t)
+	e.addPacks(t)
+	e.ok(t, "install", "app")
+	if err := os.RemoveAll(filepath.Join(e.home, ".rig-crew", "packs", "app")); err != nil {
+		t.Fatal(err)
+	}
+	e.refused(t, 1, []string{`"app"`}, "uninstall", "base")
+	e.ok(t, "uninstall", "app", "app")
+	e.ok(t, "uninstall", "base")
+	if got := e.marketplaces(t); len(got) != 0 {
+		t.Fatalf("marketplaces %v", got)
+	}
+}
+
+func TestUninstallPack_NamesTheSessionLevel(t *testing.T) {
+	e := newEnv(t)
+	e.ok(t, "install", "developer")
+	state := filepath.Join(e.home, ".rig-crew")
+	p := plan.Plan{
+		Harness: "claude", Owner: "session:s1", StateDir: state,
+		Scope: plan.Scope{Global: true, Base: e.home, Home: e.home}, Root: filepath.Join(state, "claude"),
+		Activation: &plan.Activation{Harness: "claude", Level: "session", Profiles: []string{"p"}, Packs: []string{"developer"}},
+	}
+	if _, err := install.Apply(context.Background(), p, install.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	errs := e.refused(t, 1, []string{"active in session s1"}, "uninstall", "developer")
+	if strings.Contains(errs, "globally") {
+		t.Fatalf("session called global: %q", errs)
+	}
+}
+
 func TestProfile_EveryCommandLoadsUserRoots(t *testing.T) {
 	e := newEnv(t)
 	writeFile(t, filepath.Join(e.home, ".rig-crew", "profiles", "bad.json"), "{")
@@ -623,6 +655,9 @@ func TestPackList_UsageListsNewCommandsAndHandoffTakesJSON(t *testing.T) {
 	if strings.Contains(errs, "flag provided but not defined") {
 		t.Fatalf("err %q", errs)
 	}
+	if _, _, errs := e.run("handoff"); !strings.Contains(errs, "[--json]") {
+		t.Fatalf("usage %q", errs)
+	}
 }
 
 func TestInstallPack_SharedActionsAndReportsAppearOnce(t *testing.T) {
@@ -642,119 +677,4 @@ func TestInstallPack_SharedActionsAndReportsAppearOnce(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("settings listed %d times", n)
 	}
-}
-
-func TestUninstallPack_RequiresCountOnlyInTheSameScope(t *testing.T) {
-	e := newEnv(t)
-	e.addPacks(t)
-	e.ok(t, "install", "app")
-	e.ok(t, "install", "base", "--project", e.proj)
-	e.ok(t, "uninstall", "base", "--project", e.proj)
-}
-
-func TestUninstallPack_PackGoneFromTheCatalog(t *testing.T) {
-	e := newEnv(t)
-	e.addPacks(t)
-	e.ok(t, "install", "app")
-	if err := os.RemoveAll(filepath.Join(e.home, ".rig-crew", "packs", "app")); err != nil {
-		t.Fatal(err)
-	}
-	// What a gone pack required is unknown, so it blocks nothing.
-	e.ok(t, "uninstall", "base")
-	e.ok(t, "uninstall", "app", "app")
-	if len(e.marketplaces(t)) != 0 {
-		t.Fatalf("marketplaces %v", e.marketplaces(t))
-	}
-}
-
-// linkTo makes a symlink to dir, skipping where the OS cannot.
-func linkTo(t *testing.T, dir string) string {
-	t.Helper()
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(dir, link); err != nil {
-		t.Skipf("symlink unsupported: %v", err)
-	}
-	return link
-}
-
-func TestUninstallPack_ProjectThroughASymlink(t *testing.T) {
-	e := newEnv(t)
-	link := linkTo(t, e.proj)
-	for _, spell := range [][2]string{{link, e.proj}, {e.proj, link}} {
-		e.ok(t, "install", "developer", "--project", spell[0])
-		if out, _ := e.ok(t, "install", "developer", "--project", spell[1]); !strings.Contains(out, "nothing to change") {
-			t.Fatalf("second spelling: %q", out)
-		}
-		if got := e.marketplaces(t); len(got) != 1 {
-			t.Fatalf("marketplaces %v", got)
-		}
-		e.ok(t, "uninstall", "developer", "--project", spell[1])
-		if got := e.marketplaces(t); len(got) != 0 {
-			t.Fatalf("registration left: %v", got)
-		}
-	}
-}
-
-func TestPackList_ProjectInstallWithoutActivation(t *testing.T) {
-	e := newEnv(t)
-	e.ok(t, "install", "developer", "--project", e.proj)
-	out, _ := e.ok(t, "pack", "list", "--project", linkTo(t, e.proj), "--json")
-	var got packListOut
-	if err := json.Unmarshal([]byte(out), &got); err != nil {
-		t.Fatal(err)
-	}
-	want := []installedOut{{Scope: "project", Project: e.proj, Harness: "claude"}}
-	for _, p := range got.Packs {
-		if p.Name == "developer" && !reflect.DeepEqual(p.Installed, want) {
-			t.Fatalf("installed %+v want %+v", p.Installed, want)
-		}
-	}
-	if text, _ := e.ok(t, "pack", "list", "--project", e.proj); !strings.Contains(text, e.proj) {
-		t.Fatalf("text %q", text)
-	}
-	// unlisted runs pack list and gives the count in --json, checked against the text.
-	unlisted := func(args ...string) int {
-		t.Helper()
-		out, _ := e.ok(t, append([]string{"pack", "list", "--json"}, args...)...)
-		var got struct {
-			N *int `json:"unlistedProjectInstalls"`
-		}
-		if err := json.Unmarshal([]byte(out), &got); err != nil || got.N == nil {
-			t.Fatalf("no unlistedProjectInstalls in %q: %v", out, err)
-		}
-		text, _ := e.ok(t, append([]string{"pack", "list"}, args...)...)
-		if strings.Contains(text, "not listed") != (*got.N > 0) ||
-			*got.N > 0 && !strings.Contains(text, fmt.Sprintf("\n%d install(s) in projects not listed; give --project DIR", *got.N)) {
-			t.Fatalf("count %d, text %q", *got.N, text)
-		}
-		return *got.N
-	}
-	count := func(want int, args ...string) {
-		t.Helper()
-		if n := unlisted(args...); n != want {
-			t.Fatalf("%v: unlisted %d want %d", args, n, want)
-		}
-	}
-	count(1)
-	count(0, "--project", e.proj)
-	// The same pack in a second project: giving one leaves the other.
-	second, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.ok(t, "install", "developer", "--project", second)
-	count(2)
-	count(1, "--project", e.proj)
-	// An active project is listed by the global manifest, and a global install is listed.
-	e.activate(t, "project", "developer")
-	count(1)
-	count(0, "--project", second)
-	e.ok(t, "pack", "add", capPack(t, "base", nil, nil))
-	e.ok(t, "install", "tester")
-	count(1)
-	// The home holds the global manifest, so it is not listed a second time.
-	if text, _ := e.ok(t, "pack", "list", "--project", e.home); strings.Contains(text, e.home) {
-		t.Fatalf("home shown as a project: %q", text)
-	}
-	e.refused(t, 2, []string{"not an existing directory"}, "pack", "list", "--project", filepath.Join(e.proj, "gone"))
 }

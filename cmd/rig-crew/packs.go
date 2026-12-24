@@ -1,13 +1,13 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,18 +70,24 @@ func homeOf(name string, d deps, stderr io.Writer) (string, bool) {
 type packCmd struct {
 	cmdFlags
 	names []string
-	scope plan.Scope
+	home  string
 	h     harness.Harness
 }
 
 // parsePackCmd returns a non-zero exit code when the command cannot go on.
 func parsePackCmd(name string, args []string, stderr io.Writer, d deps) (*packCmd, int) {
-	c := &packCmd{cmdFlags: *newFlags(name, stderr, name == "install", false, false, true)}
+	c := &packCmd{cmdFlags: *newFlags(name, stderr, true, false, false, true)}
 	c.harness = c.fs.String("harness", "claude", "harness name")
-	c.global = c.fs.Bool("global", false, "use the home directory (the default)")
-	c.project = c.fs.String("project", "", "use this project directory")
+	c.fs.Bool("global", false, "use the home directory (the default, and the only choice)")
+	c.fs.String("project", "", "refused: packs install in the home directory only")
 	names, ok := parseMixed(c.fs, args)
 	if !ok {
+		return nil, 2
+	}
+	project := false
+	c.fs.Visit(func(f *flag.Flag) { project = project || f.Name == "project" })
+	if project {
+		fmt.Fprintf(stderr, "rig-crew %s: packs install in your home folder only; to choose packs for a project, run rig-crew use <profile> --project DIR\n", name)
 		return nil, 2
 	}
 	if len(names) == 0 {
@@ -93,23 +99,7 @@ func parsePackCmd(name string, args []string, stderr io.Writer, d deps) (*packCm
 			c.names = append(c.names, n)
 		}
 	}
-	projectSet := false
-	c.fs.Visit(func(f *flag.Flag) { projectSet = projectSet || f.Name == "project" })
-	if !projectSet && !*c.global {
-		*c.global = true
-	}
-	// A directory that does not resolve is left for scopeOf to report.
-	if *c.project != "" {
-		if dir, err := realDir(*c.project); err == nil {
-			*c.project = dir
-		}
-	}
-	if c.scope, ok = scopeOf(name, &c.cmdFlags, d, stderr); !ok {
-		return nil, 2
-	}
-	// The home as a project would share the global files under another name.
-	if !c.scope.Global && sameDir(c.scope.Base, c.scope.Home) {
-		fmt.Fprintf(stderr, "rig-crew %s: --project %s is your home directory; use --global\n", name, *c.project)
+	if c.home, ok = homeOf(name, d, stderr); !ok {
 		return nil, 2
 	}
 	h, err := d.Registry.Lookup(*c.harness)
@@ -118,27 +108,6 @@ func parsePackCmd(name string, args []string, stderr io.Writer, d deps) (*packCm
 	}
 	c.h = h
 	return c, 0
-}
-
-// realDir is the absolute path of an existing path with its symlinks followed,
-// so that two spellings of a project name it once.
-func realDir(path string) (string, error) {
-	// Links are followed before Abs, whose cleaning would drop "link/..".
-	p, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", err
-	}
-	if p, err = filepath.Abs(p); err != nil {
-		return "", err
-	}
-	// The working directory that Abs adds may hold links too.
-	return filepath.EvalSymlinks(p)
-}
-
-func sameDir(a, b string) bool {
-	ai, aerr := os.Stat(a)
-	bi, berr := os.Stat(b)
-	return aerr == nil && berr == nil && os.SameFile(ai, bi)
 }
 
 // closure lists the named packs and all they require, required packs first.
@@ -213,7 +182,7 @@ func runInstallPacks(ctx context.Context, args []string, stdout, stderr io.Write
 		return code
 	}
 	fail := failer("install", stderr)
-	c, err := loadCatalog(d, cmd.scope.Home, *cmd.from)
+	c, err := loadCatalog(d, cmd.home, *cmd.from)
 	if err != nil {
 		return fail(err)
 	}
@@ -230,7 +199,7 @@ func runInstallPacks(ctx context.Context, args []string, stdout, stderr io.Write
 	var plans []plan.Plan
 	var reports []plan.Report
 	for _, p := range packs {
-		files, err := cmd.h.RenderPack(c, harness.PackRequest{Pack: p, Scope: cmd.scope, ScopeFS: os.DirFS(cmd.scope.Base)})
+		files, err := cmd.h.RenderPack(c, harness.PackRequest{Pack: p, Home: cmd.home, HomeFS: os.DirFS(cmd.home)})
 		if err != nil {
 			return fail(err)
 		}
@@ -240,7 +209,7 @@ func runInstallPacks(ctx context.Context, args []string, stdout, stderr io.Write
 			}
 		}
 		plans = append(plans, files)
-		if reg, ok := cmd.h.Registration(p.Name, cmd.scope); ok {
+		if reg, ok := cmd.h.Registration(p.Name, cmd.home); ok {
 			plans = append(plans, reg)
 		}
 	}
@@ -285,57 +254,23 @@ func runUninstallPacks(ctx context.Context, args []string, stdout, stderr io.Wri
 		return code
 	}
 	fail := failer("uninstall", stderr)
-	scope := cmd.scope
-	c, err := loadCatalog(d, scope.Home, "")
+	c, err := loadCatalog(d, cmd.home, *cmd.from)
 	if err != nil {
 		return fail(err)
 	}
-	project, where := "", "globally"
-	if !scope.Global {
-		project, where = scope.Base, "in project "+scope.Base
-	}
-	st, err := install.ReadState(scope.Home, project)
+	st, err := install.ReadState(cmd.home, "")
 	if err != nil {
 		return fail(err)
 	}
-	owners := map[string]string{} // packs installed in this scope
-	var installed []string
-	for _, p := range st.Packs {
-		if n, ok := packOwner(p.Owner); ok && p.Harness == cmd.h.Name() && p.Scope == scope.Name() && p.Project == project {
-			owners[n] = p.Owner
-			installed = append(installed, n)
-		}
-	}
-
-	var blockers []string
+	owners := installedPacks(st, cmd.h.Name())
 	for _, n := range cmd.names {
 		if owners[n] == "" {
-			return fail(fmt.Errorf("pack %q is not installed %s", n, where))
+			return fail(fmt.Errorf("pack %q is not installed", n))
 		}
-		for _, a := range st.Activations {
-			if !slices.Contains(a.Packs, n) {
-				continue
-			}
-			at := "globally"
-			if a.Scope == "project" {
-				at = "in project " + a.Project
-			}
-			blockers = append(blockers, fmt.Sprintf("pack %q is active %s", n, at))
-		}
-		for _, other := range installed {
-			if slices.Contains(cmd.names, other) {
-				continue
-			}
-			needs, err := closure(c, []string{other})
-			if errors.Is(err, catalog.ErrNotFound) {
-				continue // no longer in the catalog, so what it requires is unknown
-			} else if err != nil {
-				return fail(err)
-			}
-			if slices.ContainsFunc(needs, func(p model.Pack) bool { return p.Name == n }) {
-				blockers = append(blockers, fmt.Sprintf("pack %q is required by installed pack %q", n, other))
-			}
-		}
+	}
+	blockers, err := removalBlockers(c, st, cmd.names, slices.Sorted(maps.Keys(owners)))
+	if err != nil {
+		return fail(err)
 	}
 	if len(blockers) > 0 {
 		return fail(fmt.Errorf("nothing removed:\n  %s", strings.Join(blockers, "\n  ")))
@@ -349,15 +284,15 @@ func runUninstallPacks(ctx context.Context, args []string, stdout, stderr io.Wri
 	}
 	var steps []removal
 	for _, n := range order {
-		if reg, ok := cmd.h.Registration(n, scope); ok {
+		if reg, ok := cmd.h.Registration(n, cmd.home); ok {
 			steps = append(steps, removal{reg.StateDir, reg.Owner, true})
 		}
-		steps = append(steps, removal{stateDir: filepath.Join(scope.Base, ownState), owner: owners[n]})
+		steps = append(steps, removal{stateDir: filepath.Join(cmd.home, ownState), owner: owners[n]})
 	}
 	var dry, done results
 	var present []removal
 	for _, s := range steps {
-		res, err := install.Remove(ctx, scope.Home, s.stateDir, s.owner, install.Options{DryRun: true})
+		res, err := install.Remove(ctx, cmd.home, s.stateDir, s.owner, install.Options{DryRun: true})
 		if s.mayBeGone && errors.Is(err, install.ErrNotInstalled) {
 			continue
 		}
@@ -371,13 +306,66 @@ func runUninstallPacks(ctx context.Context, args []string, stdout, stderr io.Wri
 		return printResult(stdout, stderr, *cmd.json, dry.res, plan.Plan{})
 	}
 	for _, s := range present {
-		res, err := install.Remove(ctx, scope.Home, s.stateDir, s.owner, install.Options{})
+		res, err := install.Remove(ctx, cmd.home, s.stateDir, s.owner, install.Options{})
 		if err != nil {
 			return fail(err)
 		}
 		done.add(res)
 	}
 	return printResult(stdout, stderr, *cmd.json, done.res, plan.Plan{})
+}
+
+// installedPacks maps each pack installed for the harness to its manifest owner.
+func installedPacks(st install.State, harnessName string) map[string]string {
+	out := map[string]string{}
+	for _, p := range st.Packs {
+		if n, ok := packOwner(p.Owner); ok && p.Scope == "global" && p.Harness == harnessName {
+			out[n] = p.Owner
+		}
+	}
+	return out
+}
+
+// removalBlockers says why the named packs cannot be removed.
+func removalBlockers(c *catalog.Catalog, st install.State, names, installed []string) ([]string, error) {
+	var out []string
+	for _, n := range names {
+		for _, a := range st.Activations {
+			if slices.Contains(a.Packs, n) {
+				out = append(out, fmt.Sprintf("pack %q is active %s", n, activeAt(a)))
+			}
+		}
+	}
+	for _, other := range installed {
+		if slices.Contains(names, other) {
+			continue
+		}
+		needs, err := closure(c, []string{other})
+		if errors.Is(err, catalog.ErrNotFound) {
+			out = append(out, fmt.Sprintf("installed pack %q is not in the catalog, so what it requires is unknown; give --from DIR, or uninstall it first or in the same command", other))
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range needs {
+			if slices.Contains(names, p.Name) {
+				out = append(out, fmt.Sprintf("pack %q is required by installed pack %q", p.Name, other))
+			}
+		}
+	}
+	return out, nil
+}
+
+// activeAt names the level of an activation, with its project or session.
+func activeAt(a install.ActivationState) string {
+	switch a.Level {
+	case "project":
+		return "in project " + a.Project
+	case "session":
+		return "in session " + strings.TrimPrefix(a.Owner, "session:")
+	}
+	return "globally"
 }
 
 // removalOrder sorts names so that a pack comes before the packs it requires. A
@@ -416,7 +404,7 @@ func runPack(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 			return runPackList(args[1:], stdout, stderr, d)
 		}
 	}
-	fmt.Fprintln(stderr, "usage: rig-crew pack add <dir> | pack list [--project DIR]")
+	fmt.Fprintln(stderr, "usage: rig-crew pack add <dir> [--dry-run] [--json] | pack list [--json]")
 	return 2
 }
 
@@ -463,27 +451,20 @@ func runPackAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	return printResult(stdout, stderr, *f.json, res, plan.Plan{})
 }
 
-type installedOut struct {
-	Scope   string `json:"scope"`
-	Project string `json:"project,omitempty"`
-	Harness string `json:"harness"`
-}
-
 type packOut struct {
-	Name      string         `json:"name"`
-	Kind      string         `json:"kind"`
-	Source    string         `json:"source"`
-	Installed []installedOut `json:"installed"`
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Source    string   `json:"source"`
+	Installed []string `json:"installed"` // harness names
+	InCatalog bool     `json:"inCatalog"`
 }
 
 type packListOut struct {
-	Packs    []packOut `json:"packs"`
-	Unlisted int       `json:"unlistedProjectInstalls"`
+	Packs []packOut `json:"packs"`
 }
 
 func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 	f := newFlags("pack list", stderr, false, false, false, false)
-	f.project = f.fs.String("project", "", "also show installs in this project directory")
 	if !f.parse("pack list", args, stderr) {
 		return 2
 	}
@@ -496,31 +477,19 @@ func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 	if err != nil {
 		return fail(err)
 	}
-	project := ""
-	if *f.project != "" {
-		dir, err := realDir(*f.project)
-		if err == nil {
-			var fi os.FileInfo
-			if fi, err = os.Stat(dir); err == nil && !fi.IsDir() {
-				err = errors.New("it is a file")
-			}
-		}
-		if err != nil {
-			fmt.Fprintf(stderr, "rig-crew pack list: --project %s is not an existing directory: %v\n", *f.project, err)
-			return 2
-		}
-		// The home's own manifest is the global one, already read.
-		if !sameDir(dir, home) {
-			project = dir
-		}
-	}
-	st, err := install.ReadState(home, project)
+	st, err := install.ReadState(home, "")
 	if err != nil {
 		return fail(err)
 	}
+	installed := map[string][]string{} // harnesses by pack name
+	for _, s := range st.Packs {
+		if n, ok := packOwner(s.Owner); ok && s.Scope == "global" {
+			installed[n] = append(installed[n], s.Harness)
+		}
+	}
 	out := packListOut{Packs: []packOut{}}
 	for _, p := range c.Packs() {
-		o := packOut{Name: p.Name, Kind: "capability", Source: "catalog", Installed: []installedOut{}}
+		o := packOut{Name: p.Name, Kind: "capability", Source: "catalog", Installed: []string{}, InCatalog: true}
 		if p.IsRole() {
 			o.Kind = "role"
 		}
@@ -531,63 +500,29 @@ func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return fail(err)
 		}
-		for _, s := range st.Packs {
-			if n, ok := packOwner(s.Owner); ok && n == p.Name {
-				o.Installed = append(o.Installed, installedOut{Scope: s.Scope, Project: s.Project, Harness: s.Harness})
-			}
+		if at := installed[p.Name]; at != nil {
+			o.Installed = at
+			delete(installed, p.Name)
 		}
 		out.Packs = append(out.Packs, o)
 	}
-	out.Unlisted = unlistedRegistrations(d, home, st, out.Packs)
+	// What is left is installed but not loaded, so its kind and source are unknown.
+	for _, n := range slices.Sorted(maps.Keys(installed)) {
+		out.Packs = append(out.Packs, packOut{Name: n, Installed: installed[n]})
+	}
 	if *f.json {
 		return printJSON(stdout, out)
 	}
 	for _, p := range out.Packs {
-		var at []string
-		for _, i := range p.Installed {
-			s := i.Scope
-			if i.Project != "" {
-				s = i.Project
-			}
-			at = append(at, s+" ("+i.Harness+")")
+		at := "not installed"
+		if len(p.Installed) > 0 {
+			at = strings.Join(p.Installed, ", ")
 		}
-		if len(at) == 0 {
-			at = []string{"not installed"}
+		if !p.InCatalog {
+			fmt.Fprintf(stdout, "%s  not in the catalog  %s\n", p.Name, at)
+			continue
 		}
-		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", p.Name, p.Kind, p.Source, strings.Join(at, ", "))
-	}
-	if out.Unlisted > 0 {
-		fmt.Fprintf(stdout, "%d install(s) in projects not listed; give --project DIR to see one\n", out.Unlisted)
+		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", p.Name, p.Kind, p.Source, at)
 	}
 	return 0
-}
-
-// unlistedRegistrations counts the global registrations that belong to none of
-// the listed installs: the global manifest records no path for them.
-func unlistedRegistrations(d deps, home string, st install.State, packs []packOut) int {
-	listed := map[string]bool{}
-	for _, p := range packs {
-		for _, i := range p.Installed {
-			h, err := d.Registry.Lookup(i.Harness)
-			if err != nil {
-				continue
-			}
-			scope := plan.Scope{Global: i.Project == "", Base: cmp.Or(i.Project, home), Home: home}
-			if reg, ok := h.Registration(p.Name, scope); ok {
-				listed[reg.Owner] = true
-			}
-		}
-	}
-	n := 0
-	for _, s := range st.Packs {
-		_, pack := packOwner(s.Owner)
-		active := slices.ContainsFunc(st.Activations, func(a install.ActivationState) bool {
-			return a.Scope == s.Scope && a.Owner == s.Owner
-		})
-		// A userpack: record is a copy made by pack add, not a registration.
-		if s.Scope == "global" && !pack && !active && !strings.HasPrefix(s.Owner, "userpack:") && !listed[s.Owner] {
-			n++
-		}
-	}
-	return n
 }

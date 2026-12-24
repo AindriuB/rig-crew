@@ -2,8 +2,6 @@ package claude_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -26,12 +24,6 @@ var (
 	projScope = plan.Scope{Base: fakeBase, Home: fakeHome}
 )
 
-// hash8 is the first 8 hex digits of the SHA-256 of a slash-form path.
-func hash8(path string) string {
-	sum := sha256.Sum256([]byte(path))
-	return hex.EncodeToString(sum[:])[:8]
-}
-
 const pathsPack = `{"name":"dev","description":"Builds tasks","actor":"developer","minRig":"0.5.0",
 "steering":[{"file":"go.md","load":"paths","paths":["**/*.go","go.mod"],"description":"Go rules"},
 {"file":"release.md","load":"on-demand","description":"How to release"}],
@@ -48,21 +40,21 @@ func pathsFixture(t *testing.T) *catalog.Catalog {
 	})
 }
 
-func renderPack(t *testing.T, c *catalog.Catalog, s plan.Scope) plan.Plan {
+func renderPack(t *testing.T, c *catalog.Catalog, home string) plan.Plan {
 	t.Helper()
 	pk, err := c.Pack("dev")
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Scope: s})
+	p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p
 }
 
-// activation is a request for the dev pack installed at installed.
-func activation(t *testing.T, c *catalog.Catalog, level string, installed plan.Scope) harness.ActivationRequest {
+// activation is a request for the dev pack at level.
+func activation(t *testing.T, c *catalog.Catalog, level string) harness.ActivationRequest {
 	t.Helper()
 	pk, err := c.Pack("dev")
 	if err != nil {
@@ -78,7 +70,7 @@ func activation(t *testing.T, c *catalog.Catalog, level string, installed plan.S
 	}
 	return harness.ActivationRequest{
 		Level: level, Scope: s, Profiles: []string{"developer"},
-		Packs:    []harness.ActivePack{{Pack: pk, Scope: installed}},
+		Packs:    []model.Pack{pk},
 		Workflow: wf, Actor: "developer",
 		Allow: []string{"context"}, Deny: []string{"task new"}, ShellAllow: []string{"gh search"},
 		SessionName: "s1",
@@ -119,49 +111,40 @@ func marketplaceRaw(dir ...string) string {
 	return `{"source":{"source":"directory","path":"` + strings.ReplaceAll(path, `\`, `\\`) + `"}}`
 }
 
-func TestRegistration_NamesDifferPerInstall(t *testing.T) {
-	scopes := []plan.Scope{homeScope, projScope, {Base: "/work/other", Home: fakeHome}}
-	want := []string{"rig-crew-dev", "rig-crew-dev-" + hash8("/work/proj"), "rig-crew-dev-" + hash8("/work/other")}
-	seen := map[string]bool{}
-	for i, s := range scopes {
-		p, ok := claude.New().Registration("dev", s)
-		if !ok {
-			t.Fatal("no registration")
-		}
-		if p.Owner != "registration:"+want[i]+":claude" {
-			t.Errorf("owner %q, want marketplace %q", p.Owner, want[i])
-		}
-		seen[p.Owner] = true
-		if p.Root != filepath.Join(fakeHome, ".claude") || p.StateDir != filepath.Join(fakeHome, ".rig-crew") || !p.Scope.Global {
-			t.Errorf("root %s state %s scope %+v", p.Root, p.StateDir, p.Scope)
-		}
-		if len(p.Files) != 0 || p.Workflow != nil || p.Activation != nil || len(p.Merges) != 1 {
-			t.Fatalf("plan %+v", p)
-		}
-		m := p.Merges[0]
-		if m.Path != filepath.Join(fakeHome, ".claude", "settings.json") || len(m.Append) != 0 {
-			t.Errorf("merge %+v", m)
-		}
-		wantEntry := "extraKnownMarketplaces." + want[i] + "=" + marketplaceRaw(s.Base, ".rig-crew", "claude", "dev")
-		if got := entries(m.Set); !reflect.DeepEqual(got, []string{wantEntry}) {
-			t.Errorf("set %v, want %v", got, wantEntry)
-		}
+func TestRegistration_OneMarketplacePerPack(t *testing.T) {
+	p, ok := claude.New().Registration("dev", fakeHome)
+	if !ok {
+		t.Fatal("no registration")
 	}
-	if len(seen) != 3 {
-		t.Fatalf("owners %v", seen)
+	if p.Owner != "registration:rig-crew-dev:claude" {
+		t.Errorf("owner %q", p.Owner)
+	}
+	if p.Root != filepath.Join(fakeHome, ".claude") || p.StateDir != filepath.Join(fakeHome, ".rig-crew") || p.Scope != homeScope {
+		t.Errorf("root %s state %s scope %+v", p.Root, p.StateDir, p.Scope)
+	}
+	if len(p.Files) != 0 || p.Workflow != nil || p.Activation != nil || len(p.Merges) != 1 {
+		t.Fatalf("plan %+v", p)
+	}
+	m := p.Merges[0]
+	if m.Path != filepath.Join(fakeHome, ".claude", "settings.json") || len(m.Append) != 0 {
+		t.Errorf("merge %+v", m)
+	}
+	want := []string{"extraKnownMarketplaces.rig-crew-dev=" + marketplaceRaw(fakeHome, ".rig-crew", "claude", "dev")}
+	if got := entries(m.Set); !reflect.DeepEqual(got, want) {
+		t.Errorf("set %v, want %v", got, want)
 	}
 }
 
 func TestRenderPack_Layout(t *testing.T) {
-	p := renderPack(t, pathsFixture(t), projScope)
-	root := filepath.Join(fakeBase, ".rig-crew", "claude")
-	if p.Root != root || p.StateDir != filepath.Join(fakeBase, ".rig-crew") || p.Owner != "pack:dev:claude" {
+	p := renderPack(t, pathsFixture(t), fakeHome)
+	root := filepath.Join(fakeHome, ".rig-crew", "claude")
+	if p.Root != root || p.StateDir != filepath.Join(fakeHome, ".rig-crew") || p.Scope != homeScope || p.Owner != "pack:dev:claude" {
 		t.Fatalf("root %s state %s owner %s", p.Root, p.StateDir, p.Owner)
 	}
 	if len(p.Merges) != 0 || p.Workflow != nil || p.Activation != nil {
 		t.Fatalf("plan %+v", p)
 	}
-	m := "/work/proj/.rig-crew/claude/dev/"
+	m := "/home/u/.rig-crew/claude/dev/"
 	want := []string{
 		m + ".claude-plugin/marketplace.json",
 		m + "plugins/dev/.claude-plugin/plugin.json",
@@ -175,8 +158,7 @@ func TestRenderPack_Layout(t *testing.T) {
 	if got := paths(p); !reflect.DeepEqual(got, want) {
 		t.Fatalf("files %v", got)
 	}
-	name := "rig-crew-dev-" + hash8("/work/proj")
-	if got := file(t, p, "marketplace.json"); !strings.Contains(got, `"name":"`+name+`"`) || !strings.Contains(got, `"source":"./plugins/dev"`) {
+	if got := file(t, p, "marketplace.json"); !strings.Contains(got, `"name":"rig-crew-dev"`) || !strings.Contains(got, `"source":"./plugins/dev"`) {
 		t.Errorf("marketplace %s", got)
 	}
 	if got := file(t, p, "skills/release/SKILL.md"); got != "---\nname: release\ndescription: How to release\n---\nTag it.\n" {
@@ -193,7 +175,7 @@ func TestRenderPack_ListedLocalSkillOnce(t *testing.T) {
 		"packs/dev/skills/local/SKILL.md": "---\nname: local\ndescription: Local skill\n---\nLocal.\n",
 	})
 	n := 0
-	for _, f := range paths(renderPack(t, c, projScope)) {
+	for _, f := range paths(renderPack(t, c, fakeHome)) {
 		if strings.HasSuffix(f, "skills/local/SKILL.md") {
 			n++
 		}
@@ -204,7 +186,7 @@ func TestRenderPack_ListedLocalSkillOnce(t *testing.T) {
 }
 
 func TestRenderPack_AlwaysSteeringHook(t *testing.T) {
-	p := renderPack(t, fixture(t, nil), homeScope)
+	p := renderPack(t, fixture(t, nil), fakeHome)
 	if got := file(t, p, "plugins/dev/steering.md"); got != "Dev rules.\n" {
 		t.Errorf("steering %q", got)
 	}
@@ -212,7 +194,7 @@ func TestRenderPack_AlwaysSteeringHook(t *testing.T) {
 	if got := file(t, p, "plugins/dev/hooks/hooks.json"); got != want {
 		t.Errorf("hooks %q", got)
 	}
-	for _, f := range paths(renderPack(t, pathsFixture(t), homeScope)) {
+	for _, f := range paths(renderPack(t, pathsFixture(t), fakeHome)) {
 		if strings.HasSuffix(f, "steering.md") || strings.HasSuffix(f, "hooks.json") {
 			t.Errorf("pack without always steering has %s", f)
 		}
@@ -243,7 +225,7 @@ func TestRenderPack_AlwaysSteeringBodiesSeparated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Scope: homeScope})
+	p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Home: fakeHome})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +243,7 @@ func TestRenderPack_AlwaysSteeringLimit(t *testing.T) {
 	// Two bytes per character, so a byte count fails the case at the limit.
 	for n, over := range map[int]bool{10000: false, 10001: true} {
 		pk.Steering = []model.Steering{{File: "a.md", Load: "always", Body: strings.Repeat("é", n)}}
-		p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Scope: homeScope})
+		p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Home: fakeHome})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +267,7 @@ func TestRenderPack_ModelPins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Scope: projScope, ScopeFS: fstest.MapFS{
+	p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Home: fakeHome, HomeFS: fstest.MapFS{
 		".claude/rig-crew-models.json": {Data: []byte(`{"planner":"pinned-model","ghost":"x"}`)},
 	}})
 	if err != nil {
@@ -306,15 +288,12 @@ func TestRenderActivation_Levels(t *testing.T) {
 
 	for _, tc := range []struct {
 		level, root, state, settings string
-		installed                    plan.Scope
-		key                          string
 	}{
-		{"global", "/home/u/.claude", "/home/u/.rig-crew", "/home/u/.claude/settings.json", homeScope, "dev@rig-crew-dev"},
-		{"project", "/work/proj/.claude", "/work/proj/.rig-crew", "/work/proj/.claude/settings.local.json", projScope,
-			"dev@rig-crew-dev-" + hash8("/work/proj")},
+		{"global", "/home/u/.claude", "/home/u/.rig-crew", "/home/u/.claude/settings.json"},
+		{"project", "/work/proj/.claude", "/work/proj/.rig-crew", "/work/proj/.claude/settings.local.json"},
 	} {
 		t.Run(tc.level, func(t *testing.T) {
-			p := activate(t, c, activation(t, c, tc.level, tc.installed))
+			p := activate(t, c, activation(t, c, tc.level))
 			if filepath.ToSlash(p.Root) != tc.root || filepath.ToSlash(p.StateDir) != tc.state || p.Owner != "activation:"+tc.level {
 				t.Errorf("root %s state %s owner %s", p.Root, p.StateDir, p.Owner)
 			}
@@ -328,7 +307,7 @@ func TestRenderActivation_Levels(t *testing.T) {
 			if got := entries(p.Merges[0].Append); !reflect.DeepEqual(got, allow) {
 				t.Errorf("append %v", got)
 			}
-			set := []string{"enabledPlugins." + tc.key + "=true", "env.RIG_WORKFLOW=" + wf, "env.RIG_ACTOR=developer"}
+			set := []string{"enabledPlugins.dev@rig-crew-dev=true", "env.RIG_WORKFLOW=" + wf, "env.RIG_ACTOR=developer"}
 			if got := entries(p.Merges[0].Set); !reflect.DeepEqual(got, set) {
 				t.Errorf("set %v", got)
 			}
@@ -339,7 +318,7 @@ func TestRenderActivation_Levels(t *testing.T) {
 	}
 
 	t.Run("session", func(t *testing.T) {
-		p := activate(t, c, activation(t, c, "session", homeScope))
+		p := activate(t, c, activation(t, c, "session"))
 		if p.Root != filepath.Join(fakeHome, ".rig-crew", "claude") || p.StateDir != filepath.Join(fakeHome, ".rig-crew") || p.Owner != "session:s1" {
 			t.Errorf("root %s state %s owner %s", p.Root, p.StateDir, p.Owner)
 		}
@@ -375,7 +354,7 @@ func TestRenderActivation_Levels(t *testing.T) {
 func TestRenderActivation_SessionNameMustBeAFileName(t *testing.T) {
 	c := fixture(t, nil)
 	for _, name := range []string{"", ".", "..", "a/b", "../x"} {
-		req := activation(t, c, "session", homeScope)
+		req := activation(t, c, "session")
 		req.SessionName = name
 		if _, err := claude.New().RenderActivation(c, req); err == nil {
 			t.Errorf("%q accepted", name)
@@ -387,7 +366,7 @@ func TestRenderActivation_PathsSteering(t *testing.T) {
 	c := pathsFixture(t)
 	body := "---\npaths:\n  - \"**/*.go\"\n  - \"go.mod\"\n---\nUse gofmt.\n"
 
-	p := activate(t, c, activation(t, c, "project", projScope))
+	p := activate(t, c, activation(t, c, "project"))
 	want := []string{"/work/proj/.claude/rules/rig-crew/.gitignore", "/work/proj/.claude/rules/rig-crew/dev-go.md"}
 	if got := paths(p); !reflect.DeepEqual(got, want) {
 		t.Fatalf("project files %v", got)
@@ -402,7 +381,7 @@ func TestRenderActivation_PathsSteering(t *testing.T) {
 		t.Errorf("reports %+v", p.Reports)
 	}
 
-	p = activate(t, c, activation(t, c, "global", homeScope))
+	p = activate(t, c, activation(t, c, "global"))
 	want = []string{"/home/u/.claude/rules/rig-crew-dev-go.md"}
 	if got := paths(p); !reflect.DeepEqual(got, want) {
 		t.Fatalf("global files %v", got)
@@ -411,7 +390,7 @@ func TestRenderActivation_PathsSteering(t *testing.T) {
 		t.Errorf("rules %q", got)
 	}
 
-	p = activate(t, c, activation(t, c, "session", homeScope))
+	p = activate(t, c, activation(t, c, "session"))
 	if got := paths(p); len(got) != 1 || !strings.HasSuffix(got[0], "/sessions/s1.json") {
 		t.Fatalf("session files %v", got)
 	}
@@ -422,7 +401,7 @@ func TestRenderActivation_PathsSteering(t *testing.T) {
 
 func TestSessionArgs_NotASessionPlan(t *testing.T) {
 	c := pathsFixture(t)
-	p := activate(t, c, activation(t, c, "global", homeScope))
+	p := activate(t, c, activation(t, c, "global"))
 	if len(p.Files) != 1 {
 		t.Fatalf("files %v", paths(p))
 	}
@@ -434,13 +413,13 @@ func TestSessionArgs_NotASessionPlan(t *testing.T) {
 // Pack a with b-c.md and pack a-b with c.md both name the rules file a-b-c.md.
 func TestRenderActivation_RulesFileNameCollision(t *testing.T) {
 	c := fixture(t, nil)
-	pack := func(name, file string) harness.ActivePack {
+	pack := func(name, file string) model.Pack {
 		st := model.Steering{File: file, Load: "paths", Paths: []string{"*.go"}, Body: name + "\n"}
-		return harness.ActivePack{Pack: model.Pack{Name: name, Steering: []model.Steering{st}}, Scope: homeScope}
+		return model.Pack{Name: name, Steering: []model.Steering{st}}
 	}
 	for _, level := range []string{"global", "project"} {
-		req := activation(t, c, level, homeScope)
-		req.Packs = []harness.ActivePack{pack("a", "b-c.md"), pack("a-b", "c.md")}
+		req := activation(t, c, level)
+		req.Packs = []model.Pack{pack("a", "b-c.md"), pack("a-b", "c.md")}
 		if _, err := claude.New().RenderActivation(c, req); err == nil || !strings.Contains(err.Error(), "a-b-c.md") {
 			t.Errorf("%s: err %v", level, err)
 		}
@@ -449,8 +428,6 @@ func TestRenderActivation_RulesFileNameCollision(t *testing.T) {
 
 func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 	c := fixture(t, nil)
-	local := "rig-crew-dev-" + hash8("/work/proj")
-	off := func(name string, s plan.Scope) harness.OffPack { return harness.OffPack{Name: name, Scope: s} }
 	enabled := func(p plan.Plan) []string {
 		var out []string
 		for _, e := range entries(p.Merges[0].Set) {
@@ -463,8 +440,8 @@ func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 	}
 
 	t.Run("project turns off a global pack", func(t *testing.T) {
-		req := activation(t, c, "project", homeScope)
-		req.Off = []harness.OffPack{off("ui", homeScope)}
+		req := activation(t, c, "project")
+		req.Off = []string{"ui"}
 		p := activate(t, c, req)
 		want := []string{"dev@rig-crew-dev=true", "ui@rig-crew-ui=false"}
 		if got := enabled(p); !reflect.DeepEqual(got, want) {
@@ -474,17 +451,9 @@ func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 			t.Errorf("packs %v", p.Activation.Packs)
 		}
 	})
-	t.Run("project turns off the global copy of its own install", func(t *testing.T) {
-		req := activation(t, c, "project", projScope)
-		req.Off = []harness.OffPack{off("dev", homeScope)}
-		want := []string{"dev@" + local + "=true", "dev@rig-crew-dev=false"}
-		if got := enabled(activate(t, c, req)); !reflect.DeepEqual(got, want) {
-			t.Errorf("enabled %v", got)
-		}
-	})
-	t.Run("session turns off a global and a project install", func(t *testing.T) {
-		req := activation(t, c, "session", homeScope)
-		req.Off = []harness.OffPack{off("ui", homeScope), off("dev", projScope)}
+	t.Run("session turns off packs", func(t *testing.T) {
+		req := activation(t, c, "session")
+		req.Off = []string{"ui", "ops"}
 		var got struct {
 			Enabled      map[string]bool `json:"enabledPlugins"`
 			Marketplaces map[string]any  `json:"extraKnownMarketplaces"`
@@ -493,7 +462,7 @@ func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 		if err := json.Unmarshal(p.Files[0].Data, &got); err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]bool{"dev@rig-crew-dev": true, "ui@rig-crew-ui": false, "dev@" + local: false}
+		want := map[string]bool{"dev@rig-crew-dev": true, "ui@rig-crew-ui": false, "ops@rig-crew-ops": false}
 		if !reflect.DeepEqual(got.Enabled, want) {
 			t.Errorf("enabled %v", got.Enabled)
 		}
@@ -503,7 +472,7 @@ func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 	})
 	t.Run("reports what off cannot replace", func(t *testing.T) {
 		for _, level := range []string{"project", "session"} {
-			req := activation(t, c, level, homeScope)
+			req := activation(t, c, level)
 			reports := func() []string {
 				var out []string
 				for _, r := range activate(t, c, req).Reports {
@@ -516,31 +485,31 @@ func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 			if got := reports(); got != nil {
 				t.Errorf("%s with nothing off: %v", level, got)
 			}
-			req.Off = []harness.OffPack{off("ui", homeScope), off("dev", projScope), off("ui", projScope)}
+			req.Off = []string{"ui", "ops", "ui"}
 			got := reports()
-			if len(got) != 1 || !strings.Contains(got[0], `"dev", "ui":`) || strings.Count(got[0], `"ui"`) != 1 {
+			if len(got) != 1 || !strings.Contains(got[0], `"ops", "ui":`) || strings.Count(got[0], `"ui"`) != 1 {
 				t.Errorf("%s: %q", level, got)
 			}
 		}
 	})
 	t.Run("global with an off item fails", func(t *testing.T) {
-		req := activation(t, c, "global", homeScope)
-		req.Off = []harness.OffPack{off("ui", homeScope)}
+		req := activation(t, c, "global")
+		req.Off = []string{"ui"}
 		p, err := claude.New().RenderActivation(c, req)
 		if err == nil || !reflect.DeepEqual(p, plan.Plan{}) {
 			t.Errorf("plan %+v err %v", p, err)
 		}
 	})
 	t.Run("off and active with one name fails", func(t *testing.T) {
-		req := activation(t, c, "project", homeScope)
-		req.Off = []harness.OffPack{off("dev", homeScope)}
+		req := activation(t, c, "project")
+		req.Off = []string{"dev"}
 		p, err := claude.New().RenderActivation(c, req)
 		if err == nil || !reflect.DeepEqual(p, plan.Plan{}) {
 			t.Errorf("plan %+v err %v", p, err)
 		}
 	})
 	t.Run("empty env at project and session", func(t *testing.T) {
-		req := activation(t, c, "project", homeScope)
+		req := activation(t, c, "project")
 		req.Workflow, req.Actor = model.Workflow{}, ""
 		p := activate(t, c, req)
 		got := entries(p.Merges[0].Set)
@@ -559,7 +528,7 @@ func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 		}
 	})
 	t.Run("no env keys at global", func(t *testing.T) {
-		req := activation(t, c, "global", homeScope)
+		req := activation(t, c, "global")
 		req.Workflow, req.Actor = model.Workflow{}, ""
 		for _, e := range entries(activate(t, c, req).Merges[0].Set) {
 			if strings.HasPrefix(e, "env.") {
@@ -587,13 +556,11 @@ func TestPlansApply(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range []plan.Scope{global, local} {
-		apply(renderPack(t, c, s))
-		r, _ := claude.New().Registration("dev", s)
-		apply(r)
-	}
+	apply(renderPack(t, c, home))
+	r, _ := claude.New().Registration("dev", home)
+	apply(r)
 	for _, level := range []string{"global", "project", "session"} {
-		req := activation(t, c, level, global)
+		req := activation(t, c, level)
 		req.Scope = local
 		if level == "global" {
 			req.Scope = global

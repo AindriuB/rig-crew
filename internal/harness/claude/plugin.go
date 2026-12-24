@@ -2,8 +2,6 @@ package claude
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -27,17 +25,10 @@ const (
 	hooksJSON       = `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"cat \"${CLAUDE_PLUGIN_ROOT}/steering.md\""}]}]}}` + "\n"
 )
 
-// marketplace names one install of a pack. A project's name carries a hash of
-// its path, because every registration shares the user settings.
-func marketplace(pack string, s plan.Scope) string {
-	if s.Global {
-		return "rig-crew-" + pack
-	}
-	sum := sha256.Sum256([]byte(filepath.ToSlash(s.Base)))
-	return "rig-crew-" + pack + "-" + hex.EncodeToString(sum[:4])
-}
+// marketplace names a pack's install in the home folder.
+func marketplace(pack string) string { return "rig-crew-" + pack }
 
-func marketplaceRoot(s plan.Scope) string { return filepath.Join(s.Base, stateDir, "claude") }
+func marketplaceRoot(home string) string { return filepath.Join(home, stateDir, "claude") }
 
 type marketplaceSource struct {
 	Source struct {
@@ -46,11 +37,11 @@ type marketplaceSource struct {
 	} `json:"source"`
 }
 
-// knownMarketplace is the extraKnownMarketplaces value for one install.
-func knownMarketplace(pack string, s plan.Scope) marketplaceSource {
+// knownMarketplace is the extraKnownMarketplaces value for one pack.
+func knownMarketplace(pack, home string) marketplaceSource {
 	var m marketplaceSource
 	m.Source.Source = "directory"
-	m.Source.Path = filepath.Join(marketplaceRoot(s), pack)
+	m.Source.Path = filepath.Join(marketplaceRoot(home), pack)
 	return m
 }
 
@@ -69,10 +60,11 @@ func encodeJSON(v any) ([]byte, error) {
 // writes no settings, so the plugin stays disabled.
 func (h *Harness) RenderPack(c *catalog.Catalog, req harness.PackRequest) (plan.Plan, error) {
 	pack := req.Pack
-	root := marketplaceRoot(req.Scope)
+	root := marketplaceRoot(req.Home)
+	scope := plan.Scope{Global: true, Base: req.Home, Home: req.Home}
 	p := plan.Plan{
 		Harness: h.Name(), Role: pack.Name, Owner: "pack:" + pack.Name + ":claude",
-		StateDir: filepath.Join(req.Scope.Base, stateDir), Scope: req.Scope, Root: root,
+		StateDir: filepath.Join(req.Home, stateDir), Scope: scope, Root: root,
 	}
 	hfs, err := c.HarnessFS("claude")
 	if err != nil {
@@ -82,7 +74,7 @@ func (h *Harness) RenderPack(c *catalog.Catalog, req harness.PackRequest) (plan.
 	if err != nil {
 		return plan.Plan{}, err
 	}
-	pins, err := readPins(req.ScopeFS)
+	pins, err := readPins(req.HomeFS)
 	if err != nil {
 		return plan.Plan{}, err
 	}
@@ -105,7 +97,7 @@ func (h *Harness) RenderPack(c *catalog.Catalog, req harness.PackRequest) (plan.
 		Name    string  `json:"name"`
 		Owner   owner   `json:"owner"`
 		Plugins []entry `json:"plugins"`
-	}{marketplace(pack.Name, req.Scope), owner{"rig-crew"}, []entry{{pack.Name, "./plugins/" + pack.Name, pack.Description}}})
+	}{marketplace(pack.Name), owner{"rig-crew"}, []entry{{pack.Name, "./plugins/" + pack.Name, pack.Description}}})
 	if err != nil {
 		return plan.Plan{}, err
 	}
@@ -197,15 +189,15 @@ func unknownPinReports(c *catalog.Catalog, pins map[string]*string) []plan.Repor
 
 // Registration adds the pack's marketplace to the user settings and enables
 // nothing.
-func (h *Harness) Registration(pack string, s plan.Scope) (plan.Plan, bool) {
-	name := marketplace(pack, s)
-	root := filepath.Join(s.Home, ".claude")
+func (h *Harness) Registration(pack, home string) (plan.Plan, bool) {
+	name := marketplace(pack)
+	root := filepath.Join(home, ".claude")
 	// Marshalling two strings cannot fail.
-	raw, _ := json.Marshal(knownMarketplace(pack, s))
+	raw, _ := json.Marshal(knownMarketplace(pack, home))
 	return plan.Plan{
 		Harness: h.Name(), Role: pack, Owner: "registration:" + name + ":claude",
-		StateDir: filepath.Join(s.Home, stateDir),
-		Scope:    plan.Scope{Global: true, Base: s.Home, Home: s.Home},
+		StateDir: filepath.Join(home, stateDir),
+		Scope:    plan.Scope{Global: true, Base: home, Home: home},
 		Root:     root,
 		Merges: []plan.JSONMerge{{
 			Path: filepath.Join(root, "settings.json"),
