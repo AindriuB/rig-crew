@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	crew "github.com/AindriuB/rig-crew"
 	"github.com/AindriuB/rig-crew/internal/catalog"
@@ -718,5 +720,60 @@ func TestPackAdd_TakesALinkedPackFolder(t *testing.T) {
 	e.ok(t, "pack", "add", link)
 	if !exists(filepath.Join(e.home, ".rig-crew", "packs", "mine", "pack.json")) {
 		t.Fatal("not copied")
+	}
+}
+
+// unreadableFS fails to list the folder "sub".
+type unreadableFS struct{ fstest.MapFS }
+
+func (f unreadableFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == "sub" {
+		return nil, fs.ErrPermission
+	}
+	return f.MapFS.ReadDir(name)
+}
+
+func TestRefuseLinks_NamesWhatItCannotTake(t *testing.T) {
+	for _, c := range []struct {
+		name, want string
+		fsys       fs.FS
+	}{
+		{"named pipe", filepath.Join("pack", "pipe") + " is not a regular file or folder",
+			fstest.MapFS{"pipe": {Mode: fs.ModeNamedPipe}}},
+		{"unreadable folder", "pack folder pack: permission denied",
+			unreadableFS{fstest.MapFS{"sub/file": {}}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := refuseLinks(c.fsys, "pack"); err == nil || err.Error() != c.want {
+				t.Fatalf("err %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestPackAdd_LeavesGitAlone(t *testing.T) {
+	for _, c := range []struct{ name, link string }{
+		{"link inside .git", filepath.Join(".git", "link")},
+		{".git is a link", ".git"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			dir := capPack(t, "cloned", nil, nil)
+			link := filepath.Join(dir, c.link)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), link); err != nil {
+				t.Skipf("symlink unsupported: %v", err)
+			}
+			e.ok(t, "pack", "add", dir)
+			added := filepath.Join(e.home, ".rig-crew", "packs", "cloned")
+			if !exists(filepath.Join(added, "pack.json")) {
+				t.Fatal("not added")
+			}
+			if _, err := os.Lstat(filepath.Join(added, ".git")); !os.IsNotExist(err) {
+				t.Fatalf(".git copied: %v", err)
+			}
+		})
 	}
 }
