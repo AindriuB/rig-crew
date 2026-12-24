@@ -501,7 +501,29 @@ func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 			t.Errorf("marketplaces %v packs %v", got.Marketplaces, p.Activation.Packs)
 		}
 	})
-	t.Run("global with an off item fails", func(t *testing.T) {
+	t.Run("reports what off cannot replace", func(t *testing.T) {
+		for _, level := range []string{"project", "session"} {
+			req := activation(t, c, level, homeScope)
+			reports := func() []string {
+				var out []string
+				for _, r := range activate(t, c, req).Reports {
+					if r.Code == "less-specific-still-applies" {
+						out = append(out, r.Message)
+					}
+				}
+				return out
+			}
+			if got := reports(); got != nil {
+				t.Errorf("%s with nothing off: %v", level, got)
+			}
+			req.Off = []harness.OffPack{off("ui", homeScope), off("dev", projScope), off("ui", projScope)}
+			got := reports()
+			if len(got) != 1 || !strings.Contains(got[0], `"dev", "ui":`) || strings.Count(got[0], `"ui"`) != 1 {
+				t.Errorf("%s: %q", level, got)
+			}
+		}
+	})
+	t.Run("global with an off item fails",func(t *testing.T) {
 		req := activation(t, c, "global", homeScope)
 		req.Off = []harness.OffPack{off("ui", homeScope)}
 		p, err := claude.New().RenderActivation(c, req)

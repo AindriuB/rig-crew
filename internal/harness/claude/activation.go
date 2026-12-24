@@ -56,6 +56,18 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 		deny = append(deny, "Bash(rig "+e+" *)")
 	}
 
+	if len(req.Off) > 0 {
+		var off []string
+		for _, o := range req.Off {
+			off = append(off, strconv.Quote(o.Name))
+		}
+		slices.Sort(off)
+		p.Reports = append(p.Reports, plan.Report{
+			Code:    "less-specific-still-applies",
+			Message: fmt.Sprintf("off packs %s: permissions and user-level paths rules written for them at a less specific level still apply here", strings.Join(slices.Compact(off), ", ")),
+		})
+	}
+
 	var settings string
 	switch req.Level {
 	case levelGlobal:
