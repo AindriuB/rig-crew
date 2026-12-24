@@ -40,9 +40,9 @@ type outdatedOut struct {
 
 func (o outdatedOut) String() string {
 	if o.Reason != "" {
-		return fmt.Sprintf("outdated %s: cannot check: %s", o.Project, o.Reason)
+		return fmt.Sprintf("outdated %s: cannot check: %s", showText(o.Project), showText(o.Reason))
 	}
-	return fmt.Sprintf("outdated %s: refresh with: %s", o.Project, o.Command)
+	return fmt.Sprintf("outdated %s: refresh with: %s", showText(o.Project), showText(o.Command))
 }
 
 // activator composes and renders activations of one harness.
@@ -167,13 +167,13 @@ func (a activator) denyReports(levels []install.ActivationState, set activate.Se
 	for _, l := range levels {
 		where := "global"
 		if l.Level == install.LevelProject {
-			where = "project " + l.Project
+			where = "project " + showText(l.Project)
 		}
 		for _, n := range l.Packs {
 			p, err := a.c.Pack(n)
 			if err != nil {
 				out = append(out, plan.Report{Code: "less-specific-deny-unknown", Message: fmt.Sprintf(
-					"pack %q, active at %s level, cannot be read, so its denies are not checked: %v", n, where, err)})
+					"pack %q, active at %s level, cannot be read, so its denies are not checked: %v", n, where, showText(err.Error()))})
 				continue
 			}
 			for _, o := range activate.Overlaps([]model.Pack{p}, set.Packs) {
@@ -422,7 +422,7 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	if *cmd.global {
 		// The command's own work is done, so a failure here does not change the exit code.
 		if st, err := install.ReadState(home, ""); err != nil {
-			fmt.Fprintf(stderr, "rig-crew use: cannot check which projects are outdated: %v\n", err)
+			fmt.Fprintf(stderr, "rig-crew use: cannot check which projects are outdated: %s\n", showText(err.Error()))
 		} else {
 			outdated = outdatedProjects(ctx, d, home, st, h.Name(), globalPacks)
 		}

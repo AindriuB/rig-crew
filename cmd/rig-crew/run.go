@@ -430,7 +430,7 @@ func printResult(stdout, stderr io.Writer, asJSON bool, res install.Result, p pl
 	}
 	for _, a := range res.Actions {
 		if a.Kind != install.KindUnchanged {
-			fmt.Fprintf(stdout, "%s %s\n", a.Kind, a.Path)
+			fmt.Fprintf(stdout, "%s %s\n", a.Kind, showText(a.Path))
 		}
 	}
 	if !res.Changed {

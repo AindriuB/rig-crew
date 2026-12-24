@@ -362,16 +362,16 @@ func clearHint(a install.ActivationState) string {
 	if a.Level != install.LevelSession {
 		return ""
 	}
-	return "; once that session has ended, run: " + clearCommand(strings.TrimPrefix(a.Owner, "session:"))
+	return "; once that session has ended, run: " + showText(clearCommand(strings.TrimPrefix(a.Owner, "session:")))
 }
 
 // activeAt names the level of an activation, with its project or session.
 func activeAt(a install.ActivationState) string {
 	switch a.Level {
 	case "project":
-		return "in project " + a.Project
+		return "in project " + showText(a.Project)
 	case "session":
-		return "in session " + strings.TrimPrefix(a.Owner, "session:")
+		return "in session " + showName(strings.TrimPrefix(a.Owner, "session:"))
 	}
 	return "globally"
 }
@@ -552,13 +552,13 @@ func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 	for _, p := range out.Packs {
 		at := "not installed"
 		if len(p.Installed) > 0 {
-			at = strings.Join(p.Installed, ", ")
+			at = showNames(p.Installed)
 		}
 		if !p.InCatalog {
-			fmt.Fprintf(stdout, "%s  not in the catalog  %s\n", p.Name, at)
+			fmt.Fprintf(stdout, "%s  not in the catalog  %s\n", showName(p.Name), at)
 			continue
 		}
-		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", p.Name, p.Kind, p.Source, at)
+		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", showName(p.Name), p.Kind, p.Source, at)
 	}
 	return 0
 }

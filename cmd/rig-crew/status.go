@@ -62,9 +62,9 @@ func levelOf(c *catalog.Catalog, a install.ActivationState) levelOut {
 }
 
 func (l levelOut) String() string {
-	s := fmt.Sprintf("profiles %s  packs %s  always-on steering %d bytes", strings.Join(l.Profiles, ", "), strings.Join(l.Packs, ", "), l.AlwaysBytes)
+	s := fmt.Sprintf("profiles %s  packs %s  always-on steering %d bytes", showNames(l.Profiles), showNames(l.Packs), l.AlwaysBytes)
 	if len(l.Unknown) > 0 {
-		s += " (not in the catalog: " + strings.Join(l.Unknown, ", ") + ")"
+		s += " (not in the catalog: " + showNames(l.Unknown) + ")"
 	}
 	return s
 }
@@ -125,7 +125,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	}
 	fmt.Fprintln(stdout, "installed:")
 	for _, p := range out.Installed {
-		fmt.Fprintf(stdout, "  %s  %s\n", p.Name, strings.Join(p.Harnesses, ", "))
+		fmt.Fprintf(stdout, "  %s  %s\n", showName(p.Name), showNames(p.Harnesses))
 	}
 	if out.Global == nil {
 		fmt.Fprintln(stdout, "global: nothing active")
@@ -133,19 +133,19 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		fmt.Fprintf(stdout, "global: %s\n", out.Global)
 	}
 	for _, l := range out.Projects {
-		fmt.Fprintf(stdout, "project %s: %s\n", l.Project, l)
+		fmt.Fprintf(stdout, "project %s: %s\n", showText(l.Project), l)
 	}
 	if project != "" && len(out.Projects) == 0 {
-		fmt.Fprintf(stdout, "project %s: nothing active\n", project)
+		fmt.Fprintf(stdout, "project %s: nothing active\n", showText(project))
 	}
 	for _, s := range out.Stale {
-		fmt.Fprintf(stdout, "stale %s: its record is gone\n", s)
+		fmt.Fprintf(stdout, "stale %s: its record is gone\n", showText(s))
 	}
 	for _, o := range out.Outdated {
 		fmt.Fprintln(stdout, o)
 	}
 	for _, s := range out.Sessions {
-		fmt.Fprintf(stdout, "session %s: profiles %s; %s, run: %s\n", s.Name, strings.Join(s.Profiles, ", "), sessionNote, s.Command)
+		fmt.Fprintf(stdout, "session %s: profiles %s; %s, run: %s\n", showName(s.Name), showNames(s.Profiles), sessionNote, showText(s.Command))
 	}
 	return 0
 }

@@ -21,7 +21,7 @@ import (
 const runUsage = "usage: rig-crew run --profile <profile>[,<profile>] [--harness claude] [--dry-run] -- <cmd> [args...]"
 
 // clearCommand clears the record of a session that run could not.
-func clearCommand(name string) string { return "rig-crew use --off --session " + name }
+func clearCommand(name string) string { return "rig-crew use --off --session " + quoteArg(name) }
 
 // runSession starts a harness for one session and clears up after it.
 func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
