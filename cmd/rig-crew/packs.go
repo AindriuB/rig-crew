@@ -97,6 +97,12 @@ func parsePackCmd(name string, args []string, stderr io.Writer, d deps) (*packCm
 	if !projectSet && !*c.global {
 		*c.global = true
 	}
+	// A directory that does not resolve is left for scopeOf to report.
+	if *c.project != "" {
+		if dir, err := realDir(*c.project); err == nil {
+			*c.project = dir
+		}
+	}
 	if c.scope, ok = scopeOf(name, &c.cmdFlags, d, stderr); !ok {
 		return nil, 2
 	}
@@ -111,6 +117,21 @@ func parsePackCmd(name string, args []string, stderr io.Writer, d deps) (*packCm
 	}
 	c.h = h
 	return c, 0
+}
+
+// realDir is the absolute path of an existing path with its symlinks followed,
+// so that two spellings of a project name it once.
+func realDir(path string) (string, error) {
+	// Links are followed before Abs, whose cleaning would drop "link/..".
+	p, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if p, err = filepath.Abs(p); err != nil {
+		return "", err
+	}
+	// The working directory that Abs adds may hold links too.
+	return filepath.EvalSymlinks(p)
 }
 
 func sameDir(a, b string) bool {
@@ -394,7 +415,7 @@ func runPack(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 			return runPackList(args[1:], stdout, stderr, d)
 		}
 	}
-	fmt.Fprintln(stderr, "usage: rig-crew pack add <dir> | pack list")
+	fmt.Fprintln(stderr, "usage: rig-crew pack add <dir> | pack list [--project DIR]")
 	return 2
 }
 
@@ -460,6 +481,7 @@ type packListOut struct {
 
 func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 	f := newFlags("pack list", stderr, false, false, false, false)
+	f.project = f.fs.String("project", "", "also show installs in this project directory")
 	if !f.parse("pack list", args, stderr) {
 		return 2
 	}
@@ -472,8 +494,25 @@ func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 	if err != nil {
 		return fail(err)
 	}
-	// Project installs show only for projects the global state lists.
-	st, err := install.ReadState(home, "")
+	project := ""
+	if *f.project != "" {
+		dir, err := realDir(*f.project)
+		if err == nil {
+			var fi os.FileInfo
+			if fi, err = os.Stat(dir); err == nil && !fi.IsDir() {
+				err = errors.New("it is a file")
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "rig-crew pack list: --project %s is not an existing directory: %v\n", *f.project, err)
+			return 2
+		}
+		// The home's own manifest is the global one, already read.
+		if !sameDir(dir, home) {
+			project = dir
+		}
+	}
+	st, err := install.ReadState(home, project)
 	if err != nil {
 		return fail(err)
 	}

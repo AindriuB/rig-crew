@@ -665,3 +665,56 @@ func TestUninstallPack_PackGoneFromTheCatalog(t *testing.T) {
 		t.Fatalf("marketplaces %v", e.marketplaces(t))
 	}
 }
+
+// linkTo makes a symlink to dir, skipping where the OS cannot.
+func linkTo(t *testing.T, dir string) string {
+	t.Helper()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	return link
+}
+
+func TestUninstallPack_ProjectThroughASymlink(t *testing.T) {
+	e := newEnv(t)
+	link := linkTo(t, e.proj)
+	for _, spell := range [][2]string{{link, e.proj}, {e.proj, link}} {
+		e.ok(t, "install", "developer", "--project", spell[0])
+		if out, _ := e.ok(t, "install", "developer", "--project", spell[1]); !strings.Contains(out, "nothing to change") {
+			t.Fatalf("second spelling: %q", out)
+		}
+		if got := e.marketplaces(t); len(got) != 1 {
+			t.Fatalf("marketplaces %v", got)
+		}
+		e.ok(t, "uninstall", "developer", "--project", spell[1])
+		if got := e.marketplaces(t); len(got) != 0 {
+			t.Fatalf("registration left: %v", got)
+		}
+	}
+}
+
+func TestPackList_ProjectInstallWithoutActivation(t *testing.T) {
+	e := newEnv(t)
+	e.ok(t, "install", "developer", "--project", e.proj)
+	out, _ := e.ok(t, "pack", "list", "--project", linkTo(t, e.proj), "--json")
+	var got packListOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []installedOut{{Scope: "project", Project: e.proj, Harness: "claude"}}
+	for _, p := range got.Packs {
+		if p.Name == "developer" && !reflect.DeepEqual(p.Installed, want) {
+			t.Fatalf("installed %+v want %+v", p.Installed, want)
+		}
+	}
+	if text, _ := e.ok(t, "pack", "list", "--project", e.proj); !strings.Contains(text, e.proj) {
+		t.Fatalf("text %q", text)
+	}
+	// The home holds the global manifest, so it is not listed a second time.
+	e.ok(t, "install", "tester")
+	if text, _ := e.ok(t, "pack", "list", "--project", e.home); strings.Contains(text, e.home) {
+		t.Fatalf("home shown as a project: %q", text)
+	}
+	e.refused(t, 2, []string{"not an existing directory"}, "pack", "list", "--project", filepath.Join(e.proj, "gone"))
+}

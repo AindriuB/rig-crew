@@ -26,7 +26,12 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{home: t.TempDir(), proj: t.TempDir(), fake: rigcli.NewFake()}
+	// Pack commands record real paths, and macOS temp directories sit behind a link.
+	proj, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{home: t.TempDir(), proj: proj, fake: rigcli.NewFake()}
 	e.fake.On([]string{"rig", "version"}, rigcli.Output{Stdout: []byte("0.5.0\n")}, nil)
 	return e
 }
