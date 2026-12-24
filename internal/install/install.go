@@ -5,6 +5,7 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -219,6 +220,23 @@ func checkWorkflowDir(home, sd, path string) error {
 	return nil
 }
 
+// checkBeside refuses a workflow whose directory already holds an install
+// manifest at mp: version 2, or version 1 with roles. Unparsable content is
+// left to decodeWf, which reports it as a conflict.
+func checkBeside(mp string, s fstate) error {
+	if !s.exists {
+		return nil
+	}
+	var d struct {
+		Version int                        `json:"version"`
+		Roles   map[string]json.RawMessage `json:"roles"`
+	}
+	if json.Unmarshal(s.data, &d) != nil || (d.Version == manifestVersion && len(d.Roles) == 0) {
+		return nil
+	}
+	return fmt.Errorf("workflow manifest would replace the install manifest %s: %w", mp, ErrOutsideRoot)
+}
+
 // checkNesting refuses a root strictly inside, or containing, the root of
 // another owner in the same manifest; equal roots are peers.
 func checkNesting(m *manifest, owner, root string) error {
@@ -334,6 +352,14 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 			return Result{}, err
 		}
 		if err := checkWorkflowDir(p.Scope.Home, p.StateDir, w.Path); err != nil {
+			return Result{}, err
+		}
+		wmp := manifestPath(filepath.Dir(w.Path))
+		ws, err := readSnap(wfTargets(p.Scope.Home, w.Path))
+		if err != nil {
+			return Result{}, err
+		}
+		if err := checkBeside(wmp, ws[wmp]); err != nil {
 			return Result{}, err
 		}
 	}
@@ -670,6 +696,13 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 	old := man.Roles[role]
 	if old == nil {
 		old = &roleRec{}
+	}
+	if w := p.Workflow; w != nil {
+		// Again here: a manifest may have been created since the pre-check.
+		wmp := manifestPath(filepath.Dir(w.Path))
+		if err := checkBeside(wmp, c.get(wmp)); err != nil {
+			return nil, err
+		}
 	}
 	if v2 {
 		// Again here: another owner may have been recorded since the pre-check.

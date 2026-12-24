@@ -855,3 +855,90 @@ func TestApplyV2_ContainingRootRefused(t *testing.T) {
 	e := newEnv(t)
 	e.nested(filepath.Join(e.home, "claude", "dev"), filepath.Join(e.home, "claude"))
 }
+
+func TestApplyV2_NestedRootRecordedUnderLockRefused(t *testing.T) {
+	e := newEnv(t)
+	outer := filepath.Join(e.home, "claude")
+	owner := func(name, root string) plan.Plan {
+		p := e.v2(name, nil)
+		p.Root = root
+		p.Files = []plan.File{{Path: filepath.Join(root, name+".md"), Data: []byte(name)}}
+		return p
+	}
+	b := owner("pack-b", filepath.Join(outer, "dev"))
+	var after string
+	_, err := Apply(context.Background(), b, Options{afterManifestRead: func() {
+		e.apply(owner("pack-a", outer))
+		after = e.read(e.gman())
+	}})
+	if !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("got %v", err)
+	}
+	if e.read(e.gman()) != after || exists(b.Files[0].Path) {
+		t.Fatal("wrote despite refusal")
+	}
+}
+
+// besideRefused expects a workflow in wfDir to be refused because of the
+// install manifest there, leaving that manifest as it was.
+func (e env) besideRefused(wfDir, manifest string) {
+	e.t.Helper()
+	before := e.read(manifest)
+	p := e.v2Project("pack-p", map[string]string{"a.md": "A"}, "")
+	p.Workflow = &plan.WorkflowFile{Name: "wf", Path: filepath.Join(wfDir, "wf.json"), Data: []byte("{}")}
+	e.refused(ErrOutsideRoot, e.applyErr(p))
+	if err := e.applyErr(p)(); !strings.Contains(err.Error(), manifest) {
+		e.t.Fatalf("error does not name %s: %v", manifest, err)
+	}
+	if e.read(manifest) != before {
+		e.t.Fatal("install manifest changed")
+	}
+}
+
+// packQ is a pack whose state dir is <home>/q/.rig-crew.
+func (e env) packQ() plan.Plan {
+	q := filepath.Join(e.home, "q")
+	p := e.v2("pack-q", nil)
+	p.StateDir = filepath.Join(q, ".rig-crew")
+	p.Root = filepath.Join(q, ".claude")
+	p.Files = []plan.File{{Path: filepath.Join(p.Root, "q.md"), Data: []byte("Q")}}
+	return p
+}
+
+func TestApplyV2_WorkflowBesideOtherV2ManifestRefused(t *testing.T) {
+	e := newEnv(t)
+	q := e.packQ()
+	e.applyTwice(q)
+	e.besideRefused(filepath.Dir(q.StateDir), v2ManifestPath(q.StateDir))
+	if err := e.remove(q.StateDir, q.Owner)(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyV2_WorkflowBesideV1ManifestRefused(t *testing.T) {
+	e := newEnv(t)
+	e.applyTwice(e.plan("dev", map[string]string{"d.md": "D"}))
+	e.besideRefused(e.root, manifestPath(e.root))
+	if _, err := Uninstall(context.Background(), e.root, "dev", Options{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyV2_WorkflowBesideManifestCreatedUnderLockRefused(t *testing.T) {
+	e := newEnv(t)
+	q := e.packQ()
+	p := e.v2Project("pack-p", map[string]string{"a.md": "A"}, "")
+	p.Workflow = &plan.WorkflowFile{Name: "wf", Path: filepath.Join(e.home, "q", "wf.json"), Data: []byte("{}")}
+	mp := v2ManifestPath(q.StateDir)
+	var after string
+	_, err := Apply(context.Background(), p, Options{afterManifestRead: func() {
+		e.apply(q)
+		after = e.read(mp)
+	}})
+	if !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("got %v", err)
+	}
+	if e.read(mp) != after || exists(p.Workflow.Path) || exists(p.Files[0].Path) {
+		t.Fatal("wrote despite refusal")
+	}
+}
