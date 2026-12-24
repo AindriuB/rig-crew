@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -476,7 +477,8 @@ type packOut struct {
 }
 
 type packListOut struct {
-	Packs []packOut `json:"packs"`
+	Packs    []packOut `json:"packs"`
+	Unlisted int       `json:"unlistedProjectInstalls"`
 }
 
 func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
@@ -536,6 +538,7 @@ func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 		}
 		out.Packs = append(out.Packs, o)
 	}
+	out.Unlisted = unlistedRegistrations(d, home, st, out.Packs)
 	if *f.json {
 		return printJSON(stdout, out)
 	}
@@ -553,5 +556,38 @@ func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 		}
 		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", p.Name, p.Kind, p.Source, strings.Join(at, ", "))
 	}
+	if out.Unlisted > 0 {
+		fmt.Fprintf(stdout, "%d install(s) in projects not listed; give --project DIR to see one\n", out.Unlisted)
+	}
 	return 0
+}
+
+// unlistedRegistrations counts the global registrations that belong to none of
+// the listed installs: the global manifest records no path for them.
+func unlistedRegistrations(d deps, home string, st install.State, packs []packOut) int {
+	listed := map[string]bool{}
+	for _, p := range packs {
+		for _, i := range p.Installed {
+			h, err := d.Registry.Lookup(i.Harness)
+			if err != nil {
+				continue
+			}
+			scope := plan.Scope{Global: i.Project == "", Base: cmp.Or(i.Project, home), Home: home}
+			if reg, ok := h.Registration(p.Name, scope); ok {
+				listed[reg.Owner] = true
+			}
+		}
+	}
+	n := 0
+	for _, s := range st.Packs {
+		_, pack := packOwner(s.Owner)
+		active := slices.ContainsFunc(st.Activations, func(a install.ActivationState) bool {
+			return a.Scope == s.Scope && a.Owner == s.Owner
+		})
+		// A userpack: record is a copy made by pack add, not a registration.
+		if s.Scope == "global" && !pack && !active && !strings.HasPrefix(s.Owner, "userpack:") && !listed[s.Owner] {
+			n++
+		}
+	}
+	return n
 }

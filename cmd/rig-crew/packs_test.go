@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -711,8 +712,47 @@ func TestPackList_ProjectInstallWithoutActivation(t *testing.T) {
 	if text, _ := e.ok(t, "pack", "list", "--project", e.proj); !strings.Contains(text, e.proj) {
 		t.Fatalf("text %q", text)
 	}
-	// The home holds the global manifest, so it is not listed a second time.
+	// unlisted runs pack list and gives the count in --json, checked against the text.
+	unlisted := func(args ...string) int {
+		t.Helper()
+		out, _ := e.ok(t, append([]string{"pack", "list", "--json"}, args...)...)
+		var got struct {
+			N *int `json:"unlistedProjectInstalls"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil || got.N == nil {
+			t.Fatalf("no unlistedProjectInstalls in %q: %v", out, err)
+		}
+		text, _ := e.ok(t, append([]string{"pack", "list"}, args...)...)
+		if strings.Contains(text, "not listed") != (*got.N > 0) ||
+			*got.N > 0 && !strings.Contains(text, fmt.Sprintf("\n%d install(s) in projects not listed; give --project DIR", *got.N)) {
+			t.Fatalf("count %d, text %q", *got.N, text)
+		}
+		return *got.N
+	}
+	count := func(want int, args ...string) {
+		t.Helper()
+		if n := unlisted(args...); n != want {
+			t.Fatalf("%v: unlisted %d want %d", args, n, want)
+		}
+	}
+	count(1)
+	count(0, "--project", e.proj)
+	// The same pack in a second project: giving one leaves the other.
+	second, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ok(t, "install", "developer", "--project", second)
+	count(2)
+	count(1, "--project", e.proj)
+	// An active project is listed by the global manifest, and a global install is listed.
+	e.activate(t, "project", "developer")
+	count(1)
+	count(0, "--project", second)
+	e.ok(t, "pack", "add", capPack(t, "base", nil, nil))
 	e.ok(t, "install", "tester")
+	count(1)
+	// The home holds the global manifest, so it is not listed a second time.
 	if text, _ := e.ok(t, "pack", "list", "--project", e.home); strings.Contains(text, e.home) {
 		t.Fatalf("home shown as a project: %q", text)
 	}
