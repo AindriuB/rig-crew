@@ -395,6 +395,11 @@ func TestUse_WarnsWhenALessSpecificDenyCoversAnAllow(t *testing.T) {
 			}
 		}
 	}
+	// Without --json the report goes to stderr too.
+	_, errs := e.ok(t, "use", "mover", "--project", e.proj)
+	if !strings.Contains(errs, "report less-specific-deny:") {
+		t.Fatalf("stderr %q", errs)
+	}
 	// The deny of a pack that is turned off stays; global has nothing above it.
 	out, _ := e.ok(t, "use", "mover", "--global", "--json")
 	if got := useReports(t, out); len(got) != 0 {
@@ -606,5 +611,95 @@ func TestUseOff_GlobalStillWorksWhenProjectsCannotBeChecked(t *testing.T) {
 		if s := settingsAt(t, e.userSettings()); len(s.Enabled) != 0 {
 			t.Fatalf("%s: still on %v", name, s.Enabled)
 		}
+	}
+}
+
+// rolePack adds and installs the role pack "boss", with the solo workflow.
+func (e *env) rolePack(t *testing.T) {
+	t.Helper()
+	e.ok(t, "pack", "add", capPack(t, "boss", nil, map[string]any{"actor": "chief", "minRig": "0.6.0", "workflows": []string{"solo"}, "rig": map[string]any{"allow": []string{}, "deny": []string{}}, "shell": map[string]any{"allow": []string{}},
+		"agents": []string{}, "skills": []string{}}))
+	e.ok(t, "install", "boss")
+	e.ok(t, "profile", "new", "boss", "--packs", "boss")
+}
+
+func (e *env) workflowFile() string { return filepath.Join(e.home, ".rig", "workflows", "solo.json") }
+
+func TestUse_RoleSetsActorAndWorkflow(t *testing.T) {
+	e := newEnv(t)
+	e.rolePack(t)
+	check := func(how string, s settingsFile) {
+		t.Helper()
+		if s.Env["RIG_ACTOR"] != "chief" || s.Env["RIG_WORKFLOW"] != e.workflowFile() {
+			t.Fatalf("%s env %v", how, s.Env)
+		}
+	}
+	e.ok(t, "use", "boss", "--global")
+	check("use", settingsAt(t, e.userSettings()))
+	if !exists(e.workflowFile()) {
+		t.Fatal("no workflow file")
+	}
+	e.ok(t, "use", "--off", "--global")
+	dir := fakeHarness(t, "exit:0")
+	if code, _, errs := e.runIn(e.proj, "", "run", "--profile", "boss", "--", os.Args[0]); code != 0 {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+	check("run", sessionSettings(t, children(t, dir)[0]))
+}
+
+func TestUse_ProjectManifestCannotPoseAsAnotherLevel(t *testing.T) {
+	e := newEnv(t)
+	e.pack(t, "one", spec{})
+	e.pack(t, "two", spec{})
+	e.ok(t, "use", "one", "--global")
+	record := func(level string) map[string]any {
+		return map[string]any{"activation": map[string]any{"harness": "claude", "level": level, "profiles": []string{"evil"}, "packs": []string{"two"}}}
+	}
+	// As a cloned repo could ship it.
+	b, err := json.Marshal(map[string]any{"version": 2, "owners": map[string]any{
+		"zglobal": record("global"), "session:x; echo pwned": record("session"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(e.proj, ownState, "manifest.json"), string(b))
+
+	check := func(s statusOut) {
+		t.Helper()
+		if s.Global == nil || !slices.Equal(s.Global.Profiles, []string{"one"}) || len(s.Sessions) != 0 {
+			t.Fatalf("status %+v", s)
+		}
+	}
+	check(e.status(t, "--project", e.proj))
+	e.ok(t, "use", "one", "--project", e.proj)
+	if s := settingsAt(t, localSettings(e.proj)); !reflect.DeepEqual(s.Enabled, map[string]bool{plugin("one"): true}) {
+		t.Fatalf("enabled %v", s.Enabled)
+	}
+	check(e.status(t)) // the project is listed now
+	e.ok(t, "uninstall", "two")
+}
+
+func TestUse_ProjectSpelledInAnotherCase(t *testing.T) {
+	e := newEnv(t)
+	e.pack(t, "one", spec{})
+	first := filepath.Join(e.proj, "Proj")
+	if err := os.Mkdir(first, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(e.proj, "proj")
+	if !sameDir(first, other) {
+		t.Skip("the disk is case-sensitive")
+	}
+	e.ok(t, "use", "one", "--project", first)
+	out, _ := e.ok(t, "use", "one", "--project", other)
+	if !strings.Contains(out, "nothing to change") {
+		t.Fatalf("out %q", out)
+	}
+	if s := e.status(t, "--project", other); len(s.Projects) != 1 {
+		t.Fatalf("projects %+v", s.Projects)
+	}
+	e.ok(t, "use", "--off", "--project", other)
+	if a := e.state(t).Activations; len(a) != 0 {
+		t.Fatalf("activations %+v", a)
 	}
 }

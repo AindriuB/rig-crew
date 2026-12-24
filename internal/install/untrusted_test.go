@@ -232,3 +232,24 @@ func TestRawEntry_EqualNumberIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestUntrusted_NullRecordRefused(t *testing.T) {
+	e := newEnv(t)
+	v2 := filepath.Join(e.projSD(), "manifest.json")
+	e.write(v2, `{"version": 2, "owners": {"bad": null}}`)
+	check := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "manifest is not valid") || !strings.Contains(err.Error(), `"bad"`) {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	_, err := ReadState(e.home, e.proj())
+	check("given project", err)
+	e.write(filepath.Join(e.home, ".rig-crew", "manifest.json"), string(encodeJSON(manifestV2{Version: manifestVersion2, Projects: []string{e.proj()}})))
+	_, err = ReadState(e.home, "")
+	check("listed project", err)
+
+	e.write(v2, `{"version": 1, "roles": {"bad": null}}`)
+	_, err = ReadV1(e.proj())
+	check("v1", err)
+}

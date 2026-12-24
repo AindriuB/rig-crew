@@ -330,7 +330,7 @@ func installedPacks(st install.State, harnessName string) map[string]string {
 func removalBlockers(c *catalog.Catalog, st install.State, names, installed []string) ([]string, error) {
 	var out []string
 	for _, n := range names {
-		for _, a := range st.Activations {
+		for _, a := range activations(st) {
 			if slices.Contains(a.Packs, n) {
 				out = append(out, fmt.Sprintf("pack %q is active %s", n, activeAt(a))+clearHint(a))
 			}

@@ -115,11 +115,19 @@ func (a activator) ready(ctx context.Context, d deps, st install.State, profiles
 	return set, nil
 }
 
+// activations drops each record whose level does not fit the manifest it is in,
+// because a project's manifest can be a cloned repo's.
+func activations(st install.State) []install.ActivationState {
+	return slices.DeleteFunc(slices.Clone(st.Activations), func(a install.ActivationState) bool {
+		return (a.Level == install.LevelProject) != (a.Scope == "project")
+	})
+}
+
 // lessSpecific lists the activations above the one being made: the global one
 // and, for a session started in cwd, those of cwd and its parents.
 func lessSpecific(st install.State, harnessName, cwd string) []install.ActivationState {
 	var out []install.ActivationState
-	for _, a := range st.Activations {
+	for _, a := range activations(st) {
 		if a.Harness != harnessName {
 			continue
 		}
@@ -183,7 +191,7 @@ func (a activator) denyReports(levels []install.ActivationState, set activate.Se
 func outdatedProjects(ctx context.Context, d deps, home string, st install.State, globalHarness string, globalPacks []string) []outdatedOut {
 	out := []outdatedOut{}
 	c, loadErr := loadCatalog(d, home, "")
-	for _, a := range st.Activations {
+	for _, a := range activations(st) {
 		if a.Level != install.LevelProject {
 			continue
 		}
@@ -284,7 +292,28 @@ func projectDir(name, arg, home string, stderr io.Writer) (string, bool) {
 		fmt.Fprintf(stderr, "rig-crew %s: --project %s is your home directory; use --global\n", name, arg)
 		return "", false
 	}
-	return dir, true
+	return recordedAs(dir, home), true
+}
+
+// recordedAs is the spelling a project was activated under, because a
+// case-insensitive disk takes more than one.
+func recordedAs(dir, home string) string {
+	st, err := install.ReadState(home, "")
+	if err != nil {
+		return dir // the command's own read reports it
+	}
+	known := st.Stale
+	for _, a := range activations(st) {
+		if a.Level == install.LevelProject {
+			known = append(known, a.Project)
+		}
+	}
+	for _, p := range known {
+		if sameDir(p, dir) {
+			return p
+		}
+	}
+	return dir
 }
 
 // splitProfiles reads <profile>[,<profile>]; false when a name is missing.

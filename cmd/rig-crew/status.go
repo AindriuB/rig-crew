@@ -105,7 +105,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		out.Installed = append(out.Installed, installedOut{n, installed[n]})
 	}
 	globalHarness, globalPacks := "", []string(nil)
-	for _, a := range st.Activations {
+	for _, a := range activations(st) {
 		switch a.Level {
 		case install.LevelGlobal:
 			l := levelOf(c, a)

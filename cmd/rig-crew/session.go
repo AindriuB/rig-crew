@@ -12,11 +12,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/AindriuB/rig-crew/internal/install"
+	"github.com/AindriuB/rig-crew/internal/plan"
 )
 
-const runUsage = "usage: rig-crew run --profile <profile>[,<profile>] [--harness claude] -- <cmd> [args...]"
+const runUsage = "usage: rig-crew run --profile <profile>[,<profile>] [--harness claude] [--dry-run] -- <cmd> [args...]"
 
 // clearCommand clears the record of a session that run could not.
 func clearCommand(name string) string { return "rig-crew use --off --session " + name }
@@ -36,6 +38,7 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	f.SetOutput(stderr)
 	list := f.String("profile", "", "comma-separated profile names")
 	harnessName := f.String("harness", "claude", "harness name")
+	dryRun := f.Bool("dry-run", false, "check and print, write and start nothing")
 	if f.Parse(args[:at]) != nil || f.NArg() > 0 {
 		return usageErr()
 	}
@@ -86,9 +89,23 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
 	}
 
+	argv := append([]string{command[0]}, h.SessionArgs(p)...)
+	argv = append(argv, command[1:]...)
+	if *dryRun {
+		if _, err := install.Apply(ctx, p, install.Options{DryRun: true}); err != nil {
+			return fail(err)
+		}
+		printDryRun(stdout, p, argv)
+		return 0
+	}
+
 	// Caught before the session is written, so no signal can leave it behind.
+	// One that run was started ignoring, as under nohup, stays ignored for the
+	// child too. Notify with no signals would catch them all.
 	signals := make(chan os.Signal, 8)
-	signal.Notify(signals, waitSignals...)
+	if caught := slices.DeleteFunc(slices.Clone(waitSignals), signal.Ignored); len(caught) > 0 {
+		signal.Notify(signals, caught...)
+	}
 	defer signal.Stop(signals)
 	if _, err := install.Apply(ctx, p, install.Options{}); err != nil {
 		return fail(err)
@@ -99,14 +116,28 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		}
 	}()
 
-	argv := append([]string{command[0]}, h.SessionArgs(p)...)
-	argv = append(argv, command[1:]...)
 	cmd := exec.Command(argv[0], argv[1:]...) // no shell and no deadline
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = d.Stdin, stdout, stderr
 	if d.Stdin == nil {
 		cmd.Stdin = os.Stdin
 	}
 	return runChild(cmd, signals, stderr)
+}
+
+// printDryRun names what run would write and start. The session name is an
+// example, because each run makes its own.
+func printDryRun(w io.Writer, p plan.Plan, argv []string) {
+	for _, f := range p.Files {
+		fmt.Fprintf(w, "would write %s\n", f.Path)
+	}
+	if p.Workflow != nil {
+		fmt.Fprintf(w, "would write %s\n", p.Workflow.Path)
+	}
+	quoted := make([]string, len(argv))
+	for i, a := range argv {
+		quoted[i] = quoteArg(a)
+	}
+	fmt.Fprintf(w, "would run: %s\n", strings.Join(quoted, " "))
 }
 
 // runChild runs cmd to its end and gives the exit code run should have.

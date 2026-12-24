@@ -143,6 +143,9 @@ func decodeManifest(s fstate, v2 bool) (*manifest, error) {
 		if d.Version != manifestVersion2 {
 			return nil, fmt.Errorf("manifest is version %d, not %d", d.Version, manifestVersion2)
 		}
+		if err := noNullRecord(d.Owners); err != nil {
+			return nil, err
+		}
 		if d.Owners != nil {
 			m.Roles = d.Owners
 		}
@@ -159,7 +162,20 @@ func decodeManifest(s fstate, v2 bool) (*manifest, error) {
 	if m.Roles == nil {
 		m.Roles = map[string]*roleRec{}
 	}
+	if err := noNullRecord(m.Roles); err != nil {
+		return nil, err
+	}
 	return m, nil
+}
+
+// noNullRecord refuses a record that is null, which every reader would dereference.
+func noNullRecord(records map[string]*roleRec) error {
+	for _, name := range sortedKeys(records) {
+		if records[name] == nil {
+			return fmt.Errorf("manifest is not valid: record %q is null", name)
+		}
+	}
+	return nil
 }
 
 func decodeWf(s fstate) (*wfManifest, error) {

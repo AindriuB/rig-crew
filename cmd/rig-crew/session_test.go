@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -57,14 +58,10 @@ func init() {
 	case "lock": // another rig-crew holds the lock when the child ends
 		_ = os.WriteFile(arg, nil, 0o644)
 		os.Exit(3)
-	case "wait": // until the test says so
-		for range 2000 {
-			if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
-				os.Exit(0)
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		os.Exit(9)
+	case "wait": // until the test closes stdin
+		fmt.Println("ready")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
 	}
 	childSignals(verb, dir)
 	os.Exit(9)
@@ -73,10 +70,53 @@ func init() {
 // runIn is env.run with a working directory and stdin.
 func (e *env) runIn(cwd, stdin string, args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
-	d := deps{HomeDir: func() (string, error) { return e.home, nil }, Content: crew.Content(), Registry: harness.NewRegistry(claude.New()), Rig: e.fake,
-		Cwd: func() (string, error) { return cwd, nil }, Stdin: strings.NewReader(stdin)}
-	code := run(context.Background(), args, &out, &errb, d)
+	code := run(context.Background(), args, &out, &errb, e.deps(cwd, strings.NewReader(stdin)))
 	return code, out.String(), errb.String()
+}
+
+func (e *env) deps(cwd string, stdin io.Reader) deps {
+	return deps{HomeDir: func() (string, error) { return e.home, nil }, Content: crew.Content(), Registry: harness.NewRegistry(claude.New()), Rig: e.fake,
+		Cwd: func() (string, error) { return cwd, nil }, Stdin: stdin}
+}
+
+// piped is a rig-crew run whose child talks to the test over stdin and stdout.
+type piped struct {
+	out     *bufio.Reader
+	release func() // closes the child's stdin
+	done    chan int
+}
+
+func (e *env) runPiped(t *testing.T, args ...string) *piped {
+	t.Helper()
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inW.Close(); _ = outR.Close() })
+	// A child that never writes fails the test; Windows has no pipe deadline.
+	_ = outR.SetReadDeadline(time.Now().Add(20 * time.Second))
+	p := &piped{out: bufio.NewReader(outR), release: func() { _ = inW.Close() }, done: make(chan int, 1)}
+	d := e.deps(e.proj, inR)
+	go func() {
+		code := run(context.Background(), args, outW, io.Discard, d)
+		_ = outW.Close() // a run that never started the child ends the read
+		_ = inR.Close()
+		p.done <- code
+	}()
+	return p
+}
+
+// expect reads the child's next line.
+func (p *piped) expect(t *testing.T, want string) {
+	t.Helper()
+	got, err := p.out.ReadString('\n')
+	if strings.TrimRight(got, "\r\n") != want {
+		t.Fatalf("child said %q (%v), want %q", got, err, want)
+	}
 }
 
 // fakeHarness sets what the child does and returns where it reports.
@@ -256,31 +296,16 @@ func TestRun_ClearingFailureKeepsTheChildExitCode(t *testing.T) {
 	e.cleared(t)
 }
 
-// waitFor polls, failing after ten seconds.
-func waitFor(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	for range 2000 {
-		if done() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s", what)
-}
-
 func TestRun_TwoAtOnceLeaveEachOtherAlone(t *testing.T) {
 	e := newEnv(t)
 	e.pack(t, "one", spec{})
 	dir := fakeHarness(t, "wait")
-	done := make(chan int, 2)
-	start := func() {
-		code, _, _ := e.runIn(e.proj, "", "run", "--profile", "one", "--", os.Args[0])
-		done <- code
+	var runs []*piped
+	for range 2 {
+		p := e.runPiped(t, "run", "--profile", "one", "--", os.Args[0])
+		p.expect(t, "ready")
+		runs = append(runs, p)
 	}
-	go start()
-	waitFor(t, "the first child", func() bool { return len(children(t, dir)) == 1 })
-	go start()
-	waitFor(t, "the second child", func() bool { return len(children(t, dir)) == 2 })
 	if s := e.sessions(t); len(s) != 2 {
 		t.Fatalf("sessions %v", s)
 	}
@@ -288,11 +313,48 @@ func TestRun_TwoAtOnceLeaveEachOtherAlone(t *testing.T) {
 	if saw[0].Args[1] == saw[1].Args[1] {
 		t.Fatalf("one session file for both: %v", saw[0].Args)
 	}
-	writeFile(t, filepath.Join(dir, "release"), "")
-	for range 2 {
+	for _, p := range runs {
+		p.release()
+	}
+	for _, p := range runs {
 		// Clearing at the same moment may meet the other's lock, which run reports.
-		if code := <-done; code != 0 {
+		if code := <-p.done; code != 0 {
 			t.Fatalf("code=%d", code)
 		}
 	}
+}
+
+func TestRun_ReportsPathsSteeringFallback(t *testing.T) {
+	e := newEnv(t)
+	e.pack(t, "one", spec{paths: "rule"})
+	fakeHarness(t, "exit:0")
+	code, _, errs := e.runIn(e.proj, "", "run", "--profile", "one", "--", os.Args[0])
+	if code != 0 || !strings.Contains(errs, "report paths-steering-fallback") {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+}
+
+func TestRun_DryRunStartsNothing(t *testing.T) {
+	e := newEnv(t)
+	e.rolePack(t)
+	dir := fakeHarness(t, "exit:4")
+	before := snapshot(t, e.home, e.proj)
+	code, out, errs := e.runIn(e.proj, "", "run", "--profile", "boss", "--dry-run", "--", os.Args[0], "a b")
+	if code != 0 || errs != "" {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+	sessions := filepath.Join(e.home, ownState, "claude", "sessions") + string(filepath.Separator)
+	for _, w := range []string{"would write " + sessions, "would write " + e.workflowFile(), "would run: " + quoteArg(os.Args[0]) + " --settings ", quoteArg("a b")} {
+		if !strings.Contains(out, w) {
+			t.Fatalf("lacks %q: %q", w, out)
+		}
+	}
+	if len(children(t, dir)) != 0 || !reflect.DeepEqual(before, snapshot(t, e.home, e.proj)) {
+		t.Fatal("dry run ran the command or wrote")
+	}
+
+	// The checks of a real run apply.
+	writeFile(t, e.workflowFile(), "mine")
+	e.refused(t, 1, []string{e.workflowFile()}, "run", "--profile", "boss", "--dry-run", "--", os.Args[0])
+	e.refused(t, 1, []string{`"nobody"`}, "run", "--profile", "nobody", "--dry-run", "--", os.Args[0])
 }
