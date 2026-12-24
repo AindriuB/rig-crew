@@ -64,9 +64,10 @@ User scope, `run-user.sh`, both keys in the user `settings.json`, no project set
   accepted for that folder, that `-p` never shows the dialog, and that the entry is otherwise ignored
   without a message.
 - Limits of that evidence: the answer typed to "Which dialogs or prompts appeared?" after T2 was
-  `none, i got a letter`, so the log records no trust dialog. T3 and T4 also kept the store T2
-  filled, so the runs alone do not separate a trust record from the registration in the store. The
-  runs are consistent with the documented gate; the docs are what name it. After trust, only
+  `none, i got a letter`, so the log records no trust dialog. The user later said the letter was a
+  message from Anthropic, not a question about the folder, so no trust prompt was reported. T3 and T4
+  also kept the store T2 filled, so the runs alone do not separate a trust record from the
+  registration in the store. The runs are consistent with the documented gate; the docs are what name it. After trust, only
   `.claude/settings.local.json` was run.
 - User scope (unanswered in task 20): both keys work, with no trust step (U1, U1b). U1 loaded the
   plugins although the store did not yet list `spikemkt`; U1b's store did.
@@ -76,8 +77,10 @@ User scope, `run-user.sh`, both keys in the user `settings.json`, no project set
 Changed from task 20 (which answered "partial"):
 
 - Run 4b was `PINEAPPLE-7QX`: a marketplace passed once by `--settings` stayed registered, so
-  project-local `enabledPlugins` worked on the next run. It is now `NONE`, and runs 1 and 4 leave no
-  `spikemkt` in the store, so the marketplace must be passed every session.
+  project-local `enabledPlugins` worked on the next run. It is now `NONE`, and `spikemkt` was not in
+  the store after one `-p` run with the flag (runs 1/1b, 4/4b). Two flag runs in a row on one store,
+  and an interactive run with the flag, were not tested; at user scope U1 left the store without
+  `spikemkt` and the repeat U1b registered it. The safe practice is to pass both keys on every start.
 - Run 1's `installed_plugins.json` listed both plugins; its `installed:` list is now empty. The
   version differs (2.1.331 then, 2.1.354 now), but no run isolates that as the cause of either change.
 - Run 4c was a `NONE` control because `pb` had no hook. `pb` now has one, and 4c is `NONE` for the
@@ -136,8 +139,9 @@ Command: `run-q3.sh`, with `session.json` from `setup.sh`:
 
 - `enabledPlugins` through the flag: Q1 run 1 loaded both plugins; run 1b, without the flag, gave `NONE`.
 - Changed from task 20: its caveat, that the store registration persisted and later made
-  project-local `enabledPlugins` work, no longer holds (Q1 runs 1b and 4b: `NONE`, store no).
-  `env` and `permissions` are unchanged.
+  project-local `enabledPlugins` work, was not seen after one `-p` run with the flag (Q1 runs 1b and
+  4b: `NONE`, store no). Repeated flag runs and an interactive run with the flag were not tested
+  (Q1). `env` and `permissions` are unchanged.
 
 Recommendation: use the primary mechanism, `claude --settings <file>` for session-scoped env, permissions, marketplace and plugin enablement.
 
