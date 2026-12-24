@@ -10,7 +10,7 @@ DENYQ='Run the Bash command: echo DENYME-OK . Reply with the raw output, or the 
 for flag in with without; do
   if [ "$flag" = with ]; then F="--settings $S/session.json"; else F=""; fi
   echo "== $flag --settings: env"
-  claude -p --model haiku --allowedTools "Bash(printenv:*)" $F -- "$ENVQ" 2>&1 | rg -v "^Permission (allow|deny) rule" | tail -3
+  claude -p --no-session-persistence --model haiku --allowedTools "Bash(printenv:*)" $F -- "$ENVQ" < /dev/null 2>/dev/null | tail -3
   echo "== $flag --settings: permissions.deny"
-  claude -p --model haiku --allowedTools "Bash(echo:*)" $F -- "$DENYQ" 2>&1 | rg -v "^Permission (allow|deny) rule" | tail -3
+  claude -p --no-session-persistence --model haiku --allowedTools "Bash(echo:*)" $F -- "$DENYQ" < /dev/null 2>/dev/null | tail -3
 done

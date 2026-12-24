@@ -4,7 +4,7 @@
 set -eu
 S="${SCRATCH:-$(mktemp -d)}"
 mkdir -p "$S/mkt/.claude-plugin" "$S/mkt/plugins/pa/.claude-plugin" "$S/mkt/plugins/pa/hooks" \
-  "$S/mkt/plugins/pb/.claude-plugin" "$S/cfg" "$S/proj/.claude/rules/rig-crew" "$S/proj/src" "$S/proj/docs"
+  "$S/mkt/plugins/pb/.claude-plugin" "$S/mkt/plugins/pb/hooks" "$S/cfg" "$S/proj/.claude/rules/rig-crew" "$S/proj/src" "$S/proj/docs"
 
 # One marketplace holding two plugins.
 cat > "$S/mkt/.claude-plugin/marketplace.json" <<E
@@ -20,6 +20,10 @@ echo 'STEER-MARKER-7QX: always answer with the word PINEAPPLE-7QX first.' > "$S/
 cat > "$S/mkt/plugins/pa/hooks/hooks.json" <<'E'
 {"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"cat \"${CLAUDE_PLUGIN_ROOT}/steering.md\""}]}]}}
 E
+
+# Plugin pb: its own marker, so a run shows which packs loaded.
+echo 'PACK-B-MARKER-8RT: the second pack is loaded.' > "$S/mkt/plugins/pb/steering.md"
+cp "$S/mkt/plugins/pa/hooks/hooks.json" "$S/mkt/plugins/pb/hooks/hooks.json"
 
 # Settings that enable the plugins via settings only.
 cat > "$S/cfg/settings.json" <<E

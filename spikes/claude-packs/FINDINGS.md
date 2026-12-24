@@ -136,18 +136,37 @@ tokens in its context; the model is allowed `Read` only.
 
 Recommendation: use the primary mechanism, `paths:` rules under `.claude/rules/rig-crew/` in the project; user-level `paths:` rules are untested (gap, open for the packs spec).
 
+## Credentials
+
+Mode: recommended (chosen 2026-12-24). The user runs `run-user.sh` by hand, logged in as usual,
+against their real config. No script handles a token, and agents run no authenticated `claude` call.
+
+Lasting side effects expected from a hand run, not yet confirmed by one:
+
+- A trust record for the scratch `trust.*` folder, and project entries and session data for the
+  scratch folders, written by Claude Code to its config and state files. `-p` runs pass
+  `--no-session-persistence`; the interactive session cannot, so it leaves a transcript.
+- `run-user.sh` restores the user `settings.json` and removes its rules file. It keeps a backup
+  under `<scratch>/backup/` only when it prints `RESTORE-CONFLICT`.
+
 ## Reproduce
 
-All scripts sit beside this file and use a scratch directory; none write to a home directory; every script redirects the plugin store to the scratch dir, and `run-user.sh` also sets `CLAUDE_CONFIG_DIR` there.
+All scripts sit beside this file and keep fixtures, logs and the plugin store under a scratch directory.
+
+Run by an agent (no `claude` call):
 
 ```
-export SCRATCH=$(mktemp -d)
-./setup.sh            # builds fixtures under $SCRATCH
-./run-q1.sh           # Q1
-./run-q2.sh 5         # Q2
-./run-q3.sh           # Q3
-./run-q4.sh           # Q4
-./run-user.sh         # user-scope attempt: prints Not logged in
+SCRATCH=<dir> ./setup.sh      # builds fixtures under $SCRATCH
 ```
+
+Run by hand, in a terminal, with no other Claude session open (`jq` needed):
+
+```
+SCRATCH=<new dir outside your home> ./run-user.sh
+```
+
+It asks for `yes`, then runs `run-trust.sh` (one interactive session), `run-q1.sh` to `run-q4.sh`
+and the user-scope runs, and writes `$SCRATCH/out/run.log`. The user-scope part edits the user
+`settings.json` and ends with `RESTORED-OK` or `RESTORE-CONFLICT`.
 
 Model replies can vary; the marker string in each reply is the evidence.
