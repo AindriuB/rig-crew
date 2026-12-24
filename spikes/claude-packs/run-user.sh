@@ -59,6 +59,7 @@ put() {
 }
 
 restore() {
+  set +C # an exit while creating the rules file leaves it on, and put must overwrite
   trap '' INT TERM HUP PIPE
   [ -n "$TMP" ] && rm -f "$TMP"
   [ "$MADE_RULE" = 1 ] && rm -f "$RULE"
