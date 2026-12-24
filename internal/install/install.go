@@ -205,6 +205,35 @@ func checkRoot(root, sd string) error {
 	return nil
 }
 
+// checkWorkflowDir refuses a plan whose workflow manifest would be a v2
+// manifest: home's, or the plan's own state dir's.
+func checkWorkflowDir(home, sd, path string) error {
+	dir := filepath.Dir(path)
+	same := func(a, b string) bool {
+		rel, err := filepath.Rel(a, b) // ignores case on Windows
+		return err == nil && rel == "."
+	}
+	if same(home, dir) || (sd != "" && same(sd, filepath.Join(dir, stateDir))) {
+		return fmt.Errorf("workflow %s: its manifest would replace an install manifest: %w", path, ErrOutsideRoot)
+	}
+	return nil
+}
+
+// checkNesting refuses a root strictly inside, or containing, the root of
+// another owner in the same manifest; equal roots are peers.
+func checkNesting(m *manifest, owner, root string) error {
+	for _, name := range sortedKeys(m.Roles) {
+		r := m.Roles[name]
+		if name == owner || r == nil || r.Root == "" {
+			continue
+		}
+		if below(r.Root, root) == nil || below(root, r.Root) == nil {
+			return fmt.Errorf("root %s overlaps the root %s of owner %s: %w", root, r.Root, name, ErrOutsideRoot)
+		}
+	}
+	return nil
+}
+
 // checkRec refuses a v2 record whose fields name another home or project than
 // the caller's: a project manifest can come from a cloned repo.
 func checkRec(rec *roleRec, home, sd string) error {
@@ -304,6 +333,9 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 		if err := check(w.Path, underHome(p.Scope.Home, w.Path)); err != nil {
 			return Result{}, err
 		}
+		if err := checkWorkflowDir(p.Scope.Home, p.StateDir, w.Path); err != nil {
+			return Result{}, err
+		}
 	}
 	old, err := readManifestAt(mp, base, v2)
 	if err != nil {
@@ -311,6 +343,11 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 	}
 	if v2 && old.Roles[role] != nil {
 		if err := checkRec(old.Roles[role], p.Scope.Home, p.StateDir); err != nil {
+			return Result{}, err
+		}
+	}
+	if v2 {
+		if err := checkNesting(old, role, root); err != nil {
 			return Result{}, err
 		}
 	}
@@ -635,6 +672,10 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 		old = &roleRec{}
 	}
 	if v2 {
+		// Again here: another owner may have been recorded since the pre-check.
+		if err := checkNesting(man, role, root); err != nil {
+			return nil, err
+		}
 		if err := checkRec(old, p.Scope.Home, p.StateDir); err != nil {
 			return nil, err
 		}
