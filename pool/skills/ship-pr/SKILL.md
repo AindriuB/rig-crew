@@ -17,15 +17,16 @@ Only for a task in `verified`. Anything else goes back through `loop-task`.
 3. Run `rig pr open --head <branch> --title '<title>' --body '<body>'`, with
    the branch from step 1 and a title that starts with the task id. The body says
    what changed and which acceptance criteria are met. Note the pull request number.
-4. Run `rig task move <task> pr_open --pr <n>`.
+4. Run `rig task move <task> pr_open --pr <n> --actor developer`.
 5. Wait for checks: run `rig pr wait <n>` and wait for it to finish. Do not
    poll with sleep loops. The wait can outlast a command's time limit, so start
    it in a way that the limit does not cut off. Read the result with
    `rig pr checks <n>`.
 6. If checks are green at the verified SHA, run
-   `rig task move <task> ci_green --sha <sha>`.
+   `rig task move <task> ci_green --sha <sha> --actor developer`.
 7. If a check fails, read the log, record it with `rig finding add <task>
-   --severity P2 --summary '<what failed>' --field by=developer`, and move the
-   task to `changes` with `rig task move <task> changes`.
+   --severity P2 --summary '<what failed>' --field by=developer --actor developer`,
+   and move the task to `changes` with
+   `rig task move <task> changes --actor developer`.
 
 Merging is a human step. Never merge, and never force-push.

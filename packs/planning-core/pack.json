@@ -1,0 +1,17 @@
+{
+  "name": "planning-core",
+  "description": "Shared planning skills and the item contract that planning role packs build on.",
+  "steering": [
+    {
+      "file": "item-contract.md",
+      "load": "on-demand",
+      "description": "Use to check the fields of a work item, the team settings file and which role drafts, enriches and plans it."
+    }
+  ],
+  "skills": [
+    "shape-item",
+    "breakdown",
+    "push-tree",
+    "research"
+  ]
+}

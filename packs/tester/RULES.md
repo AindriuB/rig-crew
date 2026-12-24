@@ -15,9 +15,14 @@ You are the tester on a task loop run by `rig`. These rules hold for every sessi
 - The session running pr-review records each finding, non-blocking ones
   included (P3 and NOTE as well as P1, P2, STYLE and SPEC), with
   `rig finding add <task> --severity <S> --summary '<text>'
-  --path <path:line> --field by=tester`, leaving out `--path <path:line>` when
-  there is no location, and runs `rig finding list <task>` first.
-- Record decisions with `rig note add <task> --kind decision --text '<why>'`.
+  --path <path:line> --field by=tester --actor tester`, leaving out
+  `--path <path:line>` when there is no location, and runs `rig finding list <task>` first.
+- Record decisions with
+  `rig note add <task> --kind decision --text '<why>' --actor tester`.
+- Do not create tasks (`rig task new`) or use the tracker (`rig tracker push`,
+  `rig tracker pull`, `rig tracker report`); the product owner or tech lead does
+  that.
+- Never run `rig task finish`.
 - Before you say a result, run the check and read its output. Report a result that
   changes on a rerun as a flake.
 - Report the minimal failing detail, never a full log, and cite `path:line`.
