@@ -25,9 +25,15 @@ func (e env) plant(sd string, owner string, rec *roleRec, projects ...string) {
 // home unchanged by both.
 func (e env) refused(want error, f func() error) {
 	e.t.Helper()
+	e.refusedBy(want.Error(), func(err error) bool { return errors.Is(err, want) }, f)
+}
+
+// refusedBy is refused for errors that are matched by type.
+func (e env) refusedBy(want string, is func(error) bool, f func() error) {
+	e.t.Helper()
 	before := tree(e.t, e.home)
 	for i := 0; i < 2; i++ {
-		if err := f(); !errors.Is(err, want) {
+		if err := f(); !is(err) {
 			e.t.Fatalf("call %d: want %v, got %v", i, want, err)
 		}
 		if !reflect.DeepEqual(before, tree(e.t, e.home)) {

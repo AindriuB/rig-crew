@@ -221,17 +221,23 @@ func checkWorkflowDir(home, sd, path string) error {
 }
 
 // checkBeside refuses a workflow whose directory already holds an install
-// manifest at mp: version 2, or version 1 with roles. Unparsable content is
-// left to decodeWf, which reports it as a conflict.
+// manifest at mp: any version but 1, or version 1 whose roles are not empty.
+// A version that cannot be read is left to decodeWf, which reports a conflict.
 func checkBeside(mp string, s fstate) error {
 	if !s.exists {
 		return nil
 	}
-	var d struct {
-		Version int                        `json:"version"`
-		Roles   map[string]json.RawMessage `json:"roles"`
+	// The version alone first: a mistyped "roles" must not hide it.
+	var v struct {
+		Version int `json:"version"`
 	}
-	if json.Unmarshal(s.data, &d) != nil || (d.Version == manifestVersion && len(d.Roles) == 0) {
+	if json.Unmarshal(s.data, &v) != nil {
+		return nil
+	}
+	var d struct {
+		Roles map[string]json.RawMessage `json:"roles"`
+	}
+	if v.Version == manifestVersion && json.Unmarshal(s.data, &d) == nil && len(d.Roles) == 0 {
 		return nil
 	}
 	return fmt.Errorf("workflow manifest would replace the install manifest %s: %w", mp, ErrOutsideRoot)

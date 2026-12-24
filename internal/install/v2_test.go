@@ -703,11 +703,13 @@ func (e env) linked(link string) string {
 func (e env) refusedLink(link, path string) {
 	e.t.Helper()
 	other := e.linked(link)
-	_, err := CreateFile(context.Background(), filepath.Join(e.home, ".rig-crew"), path, []byte("{}"), Options{})
-	var se *SymlinkError
-	if !errors.As(err, &se) || se.Path != link {
-		e.t.Fatalf("want a SymlinkError for %s, got %v", link, err)
-	}
+	e.refusedBy("a SymlinkError for "+link, func(err error) bool {
+		var se *SymlinkError
+		return errors.As(err, &se) && se.Path == link
+	}, func() error {
+		_, err := CreateFile(context.Background(), filepath.Join(e.home, ".rig-crew"), path, []byte("{}"), Options{})
+		return err
+	})
 	if exists(filepath.Join(other, filepath.Base(path))) || exists(e.gman()) {
 		e.t.Fatal("wrote through a symlink")
 	}
@@ -739,11 +741,13 @@ func TestCreateFile_PathOutsideStateParentRefused(t *testing.T) {
 
 func TestApplyV2_WorkflowInHomeRefused(t *testing.T) {
 	e := newEnv(t)
+	p := e.v2Project("pack-p", map[string]string{"a.md": "A"}, "")
+	p.Workflow = &plan.WorkflowFile{Name: "wf", Path: filepath.Join(e.home, "wf.json"), Data: []byte("{}")}
+	// No global manifest yet, so only the home check can refuse this.
+	e.refused(ErrOutsideRoot, e.applyErr(p))
 	g := e.v2("pack-g", map[string]string{"g.md": "G"})
 	e.applyTwice(g)
 	gm := e.read(e.gman())
-	p := e.v2Project("pack-p", map[string]string{"a.md": "A"}, "")
-	p.Workflow = &plan.WorkflowFile{Name: "wf", Path: filepath.Join(e.home, "wf.json"), Data: []byte("{}")}
 	e.refused(ErrOutsideRoot, e.applyErr(p))
 	if e.read(e.gman()) != gm {
 		t.Fatal("global manifest changed")
@@ -767,11 +771,10 @@ func TestApplyV2_RawInAppendRefused(t *testing.T) {
 	p := e.v2("pack-a", nil)
 	p.Merges = []plan.JSONMerge{{Path: e.p("settings.json"), Append: []plan.Entry{{Key: []string{"permissions", "allow"}, Raw: []byte(`"Bash(x)"`)}}}}
 	gm := e.read(e.gman())
-	_, err := Apply(context.Background(), p, Options{})
-	var ce *ConflictError
-	if !errors.As(err, &ce) || !strings.Contains(err.Error(), "permissions.allow") {
-		t.Fatalf("want a conflict naming permissions.allow, got %v", err)
-	}
+	e.refusedBy("a conflict naming permissions.allow", func(err error) bool {
+		var ce *ConflictError
+		return errors.As(err, &ce) && strings.Contains(err.Error(), "permissions.allow")
+	}, e.applyErr(p))
 	if e.read(e.p("settings.json")) != `{"keep":1}` || e.read(e.gman()) != gm {
 		t.Fatal("wrote despite conflict")
 	}
@@ -785,11 +788,10 @@ func TestRawEntry_HugeMantissaRefused(t *testing.T) {
 	p := e.v2Project("pack-a", nil, "")
 	p.Merges = []plan.JSONMerge{{Path: path, Set: []plan.Entry{{Key: []string{"m"}, Raw: []byte(`{"v":1}`)}}}}
 	start := time.Now()
-	_, err := Apply(context.Background(), p, Options{})
-	var ce *ConflictError
-	if !errors.As(err, &ce) {
-		t.Fatalf("want ConflictError, got %v", err)
-	}
+	e.refusedBy("a ConflictError", func(err error) bool {
+		var ce *ConflictError
+		return errors.As(err, &ce)
+	}, e.applyErr(p))
 	if e.read(path) != before || exists(e.projSD()) {
 		t.Fatal("wrote despite conflict")
 	}
@@ -921,6 +923,23 @@ func TestApplyV2_WorkflowBesideV1ManifestRefused(t *testing.T) {
 	e.besideRefused(e.root, manifestPath(e.root))
 	if _, err := Uninstall(context.Background(), e.root, "dev", Options{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestApplyV2_WorkflowBesideMistypedRolesRefused(t *testing.T) {
+	for _, content := range []string{
+		`{"version":2,"owners":{},"roles":[]}`,
+		`{"version":2,"owners":{},"roles":"x"}`,
+		`{"version":1,"roles":[]}`,
+		`{"version":1,"roles":"x"}`,
+		`{"version":1,"roles":false}`,
+	} {
+		t.Run(content, func(t *testing.T) {
+			e := newEnv(t)
+			q := e.packQ()
+			e.write(v2ManifestPath(q.StateDir), content)
+			e.besideRefused(filepath.Dir(q.StateDir), v2ManifestPath(q.StateDir))
+		})
 	}
 }
 
