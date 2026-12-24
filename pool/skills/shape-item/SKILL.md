@@ -38,9 +38,10 @@ reuse the answer.
      slug or `accepted`), `depends`, `size` (in the team's `estimate` unit;
      leave empty when it is `none`).
 
-   `acceptance`, `nfrs` and `risks` are list fields, and a plain value is split
-   on commas, which breaks an entry like "Given X, when Y, then Z" or "cold
-   cache on deploy, accepted". Pass each as a JSON array:
+   `acceptance`, `nfrs` and `risks` are list fields. A plain value is one
+   item; before rig 1.3 it is split on commas, which breaks an entry like
+   "Given X, when Y, then Z" or "cold cache on deploy, accepted". Pass each as
+   a JSON array:
    `--field acceptance='["criterion one","criterion two"]'`, and the same form
    for `nfrs` and `risks`.
 

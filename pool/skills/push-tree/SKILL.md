@@ -19,12 +19,14 @@ session which role they are acting as.
 1. Take the agreed list: the root (an existing item or a new one) and its
    children, each with a title and fields.
 2. For each new item run
-   `rig task new --slug <slug> --title '<title>' --body '<body>' --actor <role>`,
-   then set its fields with
+   `rig task new --slug <slug> --title '<title>' --body '<body>' --actor <role>`.
+   If it exits 2 because the slug is taken, read the task that has it with
+   `rig task show <slug>`: reuse that task when it is the same item, otherwise
+   pick another slug and run it again. Then set the item's fields with
    `rig task set <task> --field <name>=<value> --actor <role>` (`needs`,
    `kind`, then the rest of the contract). Pass `acceptance`, `nfrs` and `risks` as JSON arrays,
-   `--field acceptance='["criterion one","criterion two"]'`, because a plain
-   value is split on commas.
+   `--field acceptance='["criterion one","criterion two"]'`. A plain value is
+   one item (before rig 1.3, it is split on commas).
 3. Link each child with `rig task parent <child> <parent> --actor <role>`.
 4. Write the contract into each item's body as Markdown sections, one
    `## <field>` heading per filled field (`problem`, `source`, `audience`,
