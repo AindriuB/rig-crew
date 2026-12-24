@@ -18,8 +18,9 @@ func runHandoff(ctx context.Context, args []string, out, stderr io.Writer, runne
 	f.SetOutput(stderr)
 	task := f.String("task", "", "team-handoff item slug or ID")
 	repo := f.String("repo", "", "repository containing the planning item (default current directory)")
+	f.Bool("json", false, "print JSON (the only output)")
 	if f.Parse(args) != nil || f.NArg() != 0 || strings.TrimSpace(*task) == "" || strings.HasPrefix(*task, "-") {
-		fmt.Fprintln(stderr, "usage: rig-crew handoff --task <item> [--repo <dir>]")
+		fmt.Fprintln(stderr, "usage: rig-crew handoff --task <item> [--repo <dir>] [--json]")
 		return 2
 	}
 	fail := func(format string, args ...any) int {

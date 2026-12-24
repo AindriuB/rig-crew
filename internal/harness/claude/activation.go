@@ -30,8 +30,8 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 		Harness: h.Name(), Scope: req.Scope, Owner: "activation:" + req.Level,
 		Activation: &plan.Activation{Harness: h.Name(), Level: req.Level, Profiles: slices.Clone(req.Profiles)},
 	}
-	for _, a := range req.Packs {
-		p.Activation.Packs = append(p.Activation.Packs, a.Pack.Name)
+	for _, pk := range req.Packs {
+		p.Activation.Packs = append(p.Activation.Packs, pk.Name)
 	}
 	var wfPath string
 	if wf := req.Workflow; wf.Name != "" {
@@ -59,7 +59,7 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 	if len(req.Off) > 0 {
 		var off []string
 		for _, o := range req.Off {
-			off = append(off, strconv.Quote(o.Name))
+			off = append(off, strconv.Quote(o))
 		}
 		slices.Sort(off)
 		p.Reports = append(p.Reports, plan.Report{
@@ -116,11 +116,11 @@ func enabledPlugins(req harness.ActivationRequest) (map[string]bool, error) {
 		return nil, errors.New("claude: a global activation cannot turn packs off")
 	}
 	out := map[string]bool{}
-	for _, a := range req.Packs {
-		out[a.Pack.Name+"@"+marketplace(a.Pack.Name, a.Scope)] = true
+	for _, pk := range req.Packs {
+		out[pk.Name+"@"+marketplace(pk.Name)] = true
 	}
 	for _, o := range req.Off {
-		key := o.Name + "@" + marketplace(o.Name, o.Scope)
+		key := o + "@" + marketplace(o)
 		if out[key] {
 			return nil, fmt.Errorf("claude: plugin %s is both active and off", key)
 		}
@@ -140,13 +140,13 @@ func sessionPlan(p plan.Plan, req harness.ActivationRequest, enabled map[string]
 	p.Root = filepath.Join(p.StateDir, "claude")
 
 	known := map[string]marketplaceSource{}
-	for _, a := range req.Packs {
-		known[marketplace(a.Pack.Name, a.Scope)] = knownMarketplace(a.Pack.Name, a.Scope)
-		for _, st := range a.Pack.Steering {
+	for _, pk := range req.Packs {
+		known[marketplace(pk.Name)] = knownMarketplace(pk.Name, req.Scope.Home)
+		for _, st := range pk.Steering {
 			if st.Load == "paths" {
 				p.Reports = append(p.Reports, plan.Report{
 					Code:    "paths-steering-fallback",
-					Message: fmt.Sprintf("pack %q: a session has no rules files, so %q is served as a skill", a.Pack.Name, st.File),
+					Message: fmt.Sprintf("pack %q: a session has no rules files, so %q is served as a skill", pk.Name, st.File),
 				})
 			}
 		}
@@ -184,8 +184,8 @@ func pathsRules(req harness.ActivationRequest) ([]plan.File, error) {
 		files = append(files, plan.File{Path: path, Data: []byte(data)})
 		return nil
 	}
-	for _, a := range req.Packs {
-		for _, st := range a.Pack.Steering {
+	for _, pk := range req.Packs {
+		for _, st := range pk.Steering {
 			if st.Load != "paths" {
 				continue
 			}
@@ -195,7 +195,7 @@ func pathsRules(req harness.ActivationRequest) ([]plan.File, error) {
 				b.WriteString("  - " + strconv.Quote(glob) + "\n")
 			}
 			b.WriteString("---\n" + st.Body)
-			name := a.Pack.Name + "-" + st.File
+			name := pk.Name + "-" + st.File
 			var path string
 			if req.Level == levelGlobal {
 				// Directly in rules/: only that layout was tested at user level.

@@ -8,7 +8,6 @@ import (
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/harness/codex"
 	"github.com/AindriuB/rig-crew/internal/harness/fake"
-	"github.com/AindriuB/rig-crew/internal/plan"
 )
 
 func TestRegistry_UnknownHarness(t *testing.T) {
@@ -26,7 +25,7 @@ func TestRegistry_UnknownHarness(t *testing.T) {
 
 func TestCodex_PacksNotSupported(t *testing.T) {
 	h := codex.New()
-	if _, ok := h.Registration("dev", plan.Scope{}); ok {
+	if _, ok := h.Registration("dev", ""); ok {
 		t.Error("codex registers something")
 	}
 	if _, err := h.RenderPack(nil, harness.PackRequest{}); !errors.Is(err, errors.ErrUnsupported) {

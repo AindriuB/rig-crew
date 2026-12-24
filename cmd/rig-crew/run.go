@@ -33,10 +33,12 @@ const usage = `usage: rig-crew <command> [flags]
 commands:
   version    print the version
   list       list roles, harnesses and workflows
+  pack       add a pack folder, or list the packs
+  profile    create, list and show profiles
   handoff    export a ready team planning item as JSON
-  install    install a role for a harness
+  install    install packs (inactive), or a role with --role
   render     show what an install would write, touching nothing
-  uninstall  remove an installed role
+  uninstall  remove installed packs, or a role with --role
 `
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
@@ -54,7 +56,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 		return runHandoff(ctx, args[1:], stdout, stderr, d.Rig)
 	case "list":
 		return runList(args[1:], stdout, stderr, d)
+	case "pack":
+		return runPack(ctx, args[1:], stdout, stderr, d)
+	case "profile":
+		return runProfile(ctx, args[1:], stdout, stderr, d)
 	case "install", "render", "uninstall":
+		if args[0] == "install" && !hasRole(args[1:]) {
+			return runInstallPacks(ctx, args[1:], stdout, stderr, d)
+		}
+		if args[0] == "uninstall" && !hasRole(args[1:]) {
+			return runUninstallPacks(ctx, args[1:], stdout, stderr, d)
+		}
 		return runRole(ctx, args[0], args[1:], stdout, stderr, d)
 	}
 	fmt.Fprintf(stderr, "rig-crew: unknown command %q\n%s", args[0], usage)
@@ -141,8 +153,9 @@ type listOut struct {
 	Workflows []string  `json:"workflows"`
 }
 
-// loadCatalog loads the embedded content and the optional overlay directory.
-func loadCatalog(d deps, from string) (*catalog.Catalog, error) {
+// loadCatalog loads the embedded content, the optional overlay directory and
+// the user's packs and profiles under home. An empty home has none.
+func loadCatalog(d deps, home, from string) (*catalog.Catalog, error) {
 	var ov *catalog.Overlay
 	if from != "" {
 		abs, err := filepath.Abs(from)
@@ -151,7 +164,13 @@ func loadCatalog(d deps, from string) (*catalog.Catalog, error) {
 		}
 		ov = &catalog.Overlay{FS: os.DirFS(abs), Dir: abs}
 	}
-	return catalog.Load(d.Content, ov)
+	var user catalog.UserRoots
+	if home != "" {
+		user.PacksDir = filepath.Join(home, ownState, "packs")
+		user.ProfilesDir = filepath.Join(home, ownState, "profiles")
+		user.Packs, user.Profiles = os.DirFS(user.PacksDir), os.DirFS(user.ProfilesDir)
+	}
+	return catalog.Load(d.Content, ov, catalog.WithUser(user))
 }
 
 func runList(args []string, stdout, stderr io.Writer, d deps) int {
@@ -159,7 +178,13 @@ func runList(args []string, stdout, stderr io.Writer, d deps) int {
 	if !f.parse("list", args, stderr) {
 		return 2
 	}
-	c, err := loadCatalog(d, *f.from)
+	home, err := d.HomeDir()
+	if err != nil {
+		// list still works without a home; only the user's own packs are missing.
+		fmt.Fprintf(stderr, "rig-crew list: cannot find the home directory, so your own packs are not listed: %v\n", err)
+		home = ""
+	}
+	c, err := loadCatalog(d, home, *f.from)
 	if err != nil {
 		fmt.Fprintf(stderr, "rig-crew list: %v\n", err)
 		return 1
@@ -308,7 +333,7 @@ func runRole(ctx context.Context, name string, args []string, stdout, stderr io.
 		return printResult(stdout, stderr, *f.json, res, plan.Plan{})
 	}
 
-	c, err := loadCatalog(d, *f.from)
+	c, err := loadCatalog(d, scope.Home, *f.from)
 	if err != nil {
 		return fail(err)
 	}

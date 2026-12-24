@@ -47,7 +47,7 @@ func (h *Harness) RenderPack(_ *catalog.Catalog, req harness.PackRequest) (plan.
 }
 
 // Registration returns the configured registration.
-func (h *Harness) Registration(string, plan.Scope) (plan.Plan, bool) {
+func (h *Harness) Registration(string, string) (plan.Plan, bool) {
 	return h.Registered, h.Registers
 }
 

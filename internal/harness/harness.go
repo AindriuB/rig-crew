@@ -25,23 +25,11 @@ type Request struct {
 	ScopeFS  fs.FS // read-only view rooted at Scope.Base, or nil
 }
 
-// PackRequest asks for one pack to be installed, inactive, in one scope.
+// PackRequest asks for one pack to be installed, inactive, in the home folder.
 type PackRequest struct {
-	Pack    model.Pack
-	Scope   plan.Scope
-	ScopeFS fs.FS // read-only view rooted at Scope.Base, or nil
-}
-
-// ActivePack is a pack to switch on, with the scope it is installed at.
-type ActivePack struct {
-	Pack  model.Pack
-	Scope plan.Scope
-}
-
-// OffPack is a pack to switch off, with the scope it is installed at.
-type OffPack struct {
-	Name  string
-	Scope plan.Scope
+	Pack   model.Pack
+	Home   string
+	HomeFS fs.FS // read-only view rooted at Home, or nil
 }
 
 // ActivationRequest is a composed activation of installed packs at one level.
@@ -49,8 +37,8 @@ type ActivationRequest struct {
 	Level       string // "global", "project" or "session"
 	Scope       plan.Scope
 	Profiles    []string
-	Packs       []ActivePack
-	Off         []OffPack // the caller works these out
+	Packs       []model.Pack
+	Off         []string // names of packs to turn off; the caller works these out
 	Workflow    model.Workflow
 	Actor       string
 	Allow       []string
@@ -68,7 +56,7 @@ type Harness interface {
 	RenderPack(c *catalog.Catalog, req PackRequest) (plan.Plan, error)
 	// Registration makes an installed pack known to the harness. It needs no
 	// catalog; false means the harness registers nothing.
-	Registration(pack string, s plan.Scope) (plan.Plan, bool)
+	Registration(pack, home string) (plan.Plan, bool)
 	// RenderActivation switches installed packs on at one level.
 	RenderActivation(c *catalog.Catalog, req ActivationRequest) (plan.Plan, error)
 	// SessionArgs is what a session plan adds to the harness command line.
