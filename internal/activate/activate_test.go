@@ -277,4 +277,6 @@ func TestCompose_DenyOverlappingRigShellAllow(t *testing.T) {
 		equal(t, "error", *e, OverlapError{DenyPack: "aa", Deny: tc.deny, AllowPack: "zz", Allow: tc.shell})
 	}
 	composed(t, packs("pr open", "right pr open"), "p")
+	composed(t, packs("pr open", "rig task list"), "p")
+	composed(t, packs("pr", "rig prx"), "p")
 }
