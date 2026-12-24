@@ -22,7 +22,7 @@ import (
 	"github.com/AindriuB/rig-crew/internal/rigcli"
 )
 
-// ownState is rig-crew's own folder under the home or a project.
+// ownState is rig-crew's own folder under the home.
 const ownState = ".rig-crew"
 
 // hasRole reports whether args ask for the v1 --role form.
