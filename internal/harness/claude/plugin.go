@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/AindriuB/rig-crew/internal/catalog"
 	"github.com/AindriuB/rig-crew/internal/frontmatter"
@@ -20,8 +21,10 @@ import (
 )
 
 const (
-	stateDir  = ".rig-crew"
-	hooksJSON = `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"cat \"${CLAUDE_PLUGIN_ROOT}/steering.md\""}]}]}}` + "\n"
+	stateDir = ".rig-crew"
+	// Claude Code cuts longer SessionStart output to a path and a preview.
+	hookOutputLimit = 10_000
+	hooksJSON       = `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"cat \"${CLAUDE_PLUGIN_ROOT}/steering.md\""}]}]}}` + "\n"
 )
 
 // marketplace names one install of a pack. A project's name carries a hash of
@@ -146,6 +149,12 @@ func (h *Harness) RenderPack(c *catalog.Catalog, req harness.PackRequest) (plan.
 	if always := pack.AlwaysSteering(); always != "" {
 		add(plugin, "steering.md", []byte(always))
 		add(plugin, "hooks/hooks.json", []byte(hooksJSON))
+		if utf8.RuneCountInString(always) > hookOutputLimit {
+			p.Reports = append(p.Reports, plan.Report{
+				Code:    "always-steering-truncated",
+				Message: fmt.Sprintf("pack %q: always steering is over 10,000 characters, so Claude Code passes on only a file path and a preview", pack.Name),
+			})
+		}
 	}
 	sortFiles(p.Files)
 	return p, nil

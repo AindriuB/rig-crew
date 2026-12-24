@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/AindriuB/rig-crew/internal/catalog"
 	"github.com/AindriuB/rig-crew/internal/harness"
@@ -232,6 +233,53 @@ func TestRenderPack_AlwaysSteeringBodiesSeparated(t *testing.T) {
 	}
 }
 
+func TestRenderPack_AlwaysSteeringLimit(t *testing.T) {
+	c := fixture(t, nil)
+	pk, err := c.Pack("dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two bytes per character, so a byte count fails the case at the limit.
+	for n, over := range map[int]bool{10000: false, 10001: true} {
+		pk.Steering = []model.Steering{{File: "a.md", Load: "always", Body: strings.Repeat("é", n)}}
+		p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Scope: homeScope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file(t, p, "hooks/hooks.json")
+		if !over {
+			if len(p.Reports) != 0 {
+				t.Errorf("%d characters: reports %+v", n, p.Reports)
+			}
+			continue
+		}
+		if len(p.Reports) != 1 || p.Reports[0].Code != "always-steering-truncated" ||
+			!strings.Contains(p.Reports[0].Message, `"dev"`) || !strings.Contains(p.Reports[0].Message, "10,000") {
+			t.Errorf("%d characters: reports %+v", n, p.Reports)
+		}
+	}
+}
+
+func TestRenderPack_ModelPins(t *testing.T) {
+	c := fixture(t, nil)
+	pk, err := c.Pack("dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := claude.New().RenderPack(c, harness.PackRequest{Pack: pk, Scope: projScope, ScopeFS: fstest.MapFS{
+		".claude/rig-crew-models.json": {Data: []byte(`{"planner":"pinned-model","ghost":"x"}`)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := file(t, p, "agents/planner.md"); !strings.Contains(got, "model: pinned-model\n") {
+		t.Errorf("planner %q", got)
+	}
+	if len(p.Reports) != 1 || p.Reports[0].Code != "model-pin-unknown-agent" || !strings.Contains(p.Reports[0].Message, `"ghost"`) {
+		t.Errorf("reports %+v", p.Reports)
+	}
+}
+
 func TestRenderActivation_Levels(t *testing.T) {
 	c := fixture(t, nil)
 	wf := "/home/u/.rig/workflows/team.json"
@@ -353,6 +401,33 @@ func TestRenderActivation_PathsSteering(t *testing.T) {
 	}
 }
 
+func TestSessionArgs_NotASessionPlan(t *testing.T) {
+	c := pathsFixture(t)
+	p := activate(t, c, activation(t, c, "global", homeScope))
+	if len(p.Files) != 1 {
+		t.Fatalf("files %v", paths(p))
+	}
+	if got := claude.New().SessionArgs(p); got != nil {
+		t.Errorf("args %q", got)
+	}
+}
+
+// Pack a with b-c.md and pack a-b with c.md both name the rules file a-b-c.md.
+func TestRenderActivation_RulesFileNameCollision(t *testing.T) {
+	c := fixture(t, nil)
+	pack := func(name, file string) harness.ActivePack {
+		st := model.Steering{File: file, Load: "paths", Paths: []string{"*.go"}, Body: name + "\n"}
+		return harness.ActivePack{Pack: model.Pack{Name: name, Steering: []model.Steering{st}}, Scope: homeScope}
+	}
+	for _, level := range []string{"global", "project"} {
+		req := activation(t, c, level, homeScope)
+		req.Packs = []harness.ActivePack{pack("a", "b-c.md"), pack("a-b", "c.md")}
+		if _, err := claude.New().RenderActivation(c, req); err == nil || !strings.Contains(err.Error(), "a-b-c.md") {
+			t.Errorf("%s: err %v", level, err)
+		}
+	}
+}
+
 func TestRenderActivation_ReplacesLessSpecific(t *testing.T) {
 	c := fixture(t, nil)
 	local := "rig-crew-dev-" + hash8("/work/proj")
@@ -461,8 +536,14 @@ func TestPlansApply(t *testing.T) {
 	local := plan.Scope{Base: proj, Home: home}
 	apply := func(p plan.Plan) {
 		t.Helper()
-		if _, err := install.Apply(context.Background(), p, install.Options{}); err != nil {
-			t.Fatalf("%s: %v", p.Owner, err)
+		for run := 1; run <= 2; run++ {
+			res, err := install.Apply(context.Background(), p, install.Options{})
+			if err != nil {
+				t.Fatalf("%s run %d: %v", p.Owner, run, err)
+			}
+			if run == 2 && res.Changed {
+				t.Errorf("%s: second apply changed %+v", p.Owner, res.Actions)
+			}
 		}
 	}
 	for _, s := range []plan.Scope{global, local} {
