@@ -332,7 +332,7 @@ func removalBlockers(c *catalog.Catalog, st install.State, names, installed []st
 	for _, n := range names {
 		for _, a := range st.Activations {
 			if slices.Contains(a.Packs, n) {
-				out = append(out, fmt.Sprintf("pack %q is active %s", n, activeAt(a)))
+				out = append(out, fmt.Sprintf("pack %q is active %s", n, activeAt(a))+clearHint(a))
 			}
 		}
 	}
@@ -355,6 +355,14 @@ func removalBlockers(c *catalog.Catalog, st install.State, names, installed []st
 		}
 	}
 	return out, nil
+}
+
+// clearHint says how to clear a session record that a killed run left.
+func clearHint(a install.ActivationState) string {
+	if a.Level != install.LevelSession {
+		return ""
+	}
+	return "; once that session has ended, run: " + clearCommand(strings.TrimPrefix(a.Owner, "session:"))
 }
 
 // activeAt names the level of an activation, with its project or session.

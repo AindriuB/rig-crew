@@ -1,0 +1,137 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+
+	"github.com/AindriuB/rig-crew/internal/install"
+)
+
+const runUsage = "usage: rig-crew run --profile <profile>[,<profile>] [--harness claude] -- <cmd> [args...]"
+
+// clearCommand clears the record of a session that run could not.
+func clearCommand(name string) string { return "rig-crew use --off --session " + name }
+
+// runSession starts a harness for one session and clears up after it.
+func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
+	usageErr := func() int {
+		fmt.Fprintln(stderr, runUsage)
+		return 2
+	}
+	at := slices.Index(args, "--")
+	if at < 0 || at == len(args)-1 {
+		return usageErr()
+	}
+	command := args[at+1:]
+	f := flag.NewFlagSet("rig-crew run", flag.ContinueOnError)
+	f.SetOutput(stderr)
+	list := f.String("profile", "", "comma-separated profile names")
+	harnessName := f.String("harness", "claude", "harness name")
+	if f.Parse(args[:at]) != nil || f.NArg() > 0 {
+		return usageErr()
+	}
+	profiles, ok := splitProfiles(*list)
+	if !ok {
+		return usageErr()
+	}
+	home, ok := homeOf("run", d, stderr)
+	if !ok {
+		return 2
+	}
+	fail := failer("run", stderr)
+	h, err := d.Registry.Lookup(*harnessName)
+	if err != nil {
+		return fail(err)
+	}
+	getwd := d.Cwd
+	if getwd == nil {
+		getwd = os.Getwd
+	}
+	cwd, err := getwd()
+	if err == nil {
+		cwd, err = realDir(cwd)
+	}
+	if err != nil {
+		return fail(fmt.Errorf("working directory: %w", err))
+	}
+	c, err := loadCatalog(d, home, "")
+	if err != nil {
+		return fail(err)
+	}
+	st, err := install.ReadState(home, "")
+	if err != nil {
+		return fail(err)
+	}
+	a := activator{h, c, home}
+	set, err := a.ready(ctx, d, st, profiles)
+	if err != nil {
+		return fail(err)
+	}
+	above := lessSpecific(st, h.Name(), cwd)
+	name := fmt.Sprintf("run-%d-%s", os.Getpid(), rand.Text()[:8])
+	p, err := a.render(install.LevelSession, homeScope(home), set, packsOf(above), name)
+	if err != nil {
+		return fail(err)
+	}
+	for _, r := range append(p.Reports, a.denyReports(above, set)...) {
+		fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
+	}
+
+	// Caught before the session is written, so no signal can leave it behind.
+	signals := make(chan os.Signal, 8)
+	signal.Notify(signals, waitSignals...)
+	defer signal.Stop(signals)
+	if _, err := install.Apply(ctx, p, install.Options{}); err != nil {
+		return fail(err)
+	}
+	defer func() {
+		if _, err := install.Remove(context.WithoutCancel(ctx), home, filepath.Join(home, ownState), p.Owner, install.Options{}); err != nil {
+			fmt.Fprintf(stderr, "rig-crew run: could not clear session %s: %v\nonce that session has ended, run: %s\n", name, err, clearCommand(name))
+		}
+	}()
+
+	argv := append([]string{command[0]}, h.SessionArgs(p)...)
+	argv = append(argv, command[1:]...)
+	cmd := exec.Command(argv[0], argv[1:]...) // no shell and no deadline
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = d.Stdin, stdout, stderr
+	if d.Stdin == nil {
+		cmd.Stdin = os.Stdin
+	}
+	return runChild(cmd, signals, stderr)
+}
+
+// runChild runs cmd to its end and gives the exit code run should have.
+func runChild(cmd *exec.Cmd, signals <-chan os.Signal, stderr io.Writer) int {
+	fail := failer("run", stderr)
+	if err := cmd.Start(); err != nil {
+		return fail(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	for {
+		select {
+		case s := <-signals:
+			if passedOn(s) {
+				_ = cmd.Process.Signal(s) // it fails only when the child has just ended
+			}
+		case err := <-done:
+			if cmd.ProcessState == nil {
+				return fail(err)
+			}
+			var exit *exec.ExitError
+			if err != nil && !errors.As(err, &exit) {
+				fail(err) // reported; the child's own code still stands
+			}
+			return exitCode(cmd.ProcessState)
+		}
+	}
+}

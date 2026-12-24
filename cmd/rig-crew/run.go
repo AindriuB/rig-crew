@@ -26,6 +26,9 @@ type deps struct {
 	Content  fs.FS
 	Registry *harness.Registry
 	Rig      rigcli.Runner
+	// Cwd and Stdin are the process's own when nil.
+	Cwd   func() (string, error)
+	Stdin io.Reader
 }
 
 const usage = `usage: rig-crew <command> [flags]
@@ -39,6 +42,9 @@ commands:
   install    install packs (inactive), or a role with --role
   render     show what an install would write, touching nothing
   uninstall  remove installed packs, or a role with --role
+  use        activate packs globally or in a project, or --off
+  run        start a harness with packs for one session
+  status     show installed and active packs
 `
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
@@ -60,6 +66,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 		return runPack(ctx, args[1:], stdout, stderr, d)
 	case "profile":
 		return runProfile(ctx, args[1:], stdout, stderr, d)
+	case "use":
+		return runUse(ctx, args[1:], stdout, stderr, d)
+	case "run":
+		return runSession(ctx, args[1:], stdout, stderr, d)
+	case "status":
+		return runStatus(ctx, args[1:], stdout, stderr, d)
 	case "install", "render", "uninstall":
 		if args[0] == "install" && !hasRole(args[1:]) {
 			return runInstallPacks(ctx, args[1:], stdout, stderr, d)
@@ -399,7 +411,8 @@ func contains(s []string, v string) bool {
 	return false
 }
 
-func printResult(stdout, stderr io.Writer, asJSON bool, res install.Result, p plan.Plan) int {
+// outputOf is the JSON shape of a result and its plan's reports.
+func outputOf(res install.Result, p plan.Plan) installOut {
 	out := installOut{Actions: res.Actions, Changed: res.Changed, Reports: reportsOf(p), Exports: []exportOut{}}
 	if out.Actions == nil {
 		out.Actions = []install.Action{}
@@ -407,6 +420,11 @@ func printResult(stdout, stderr io.Writer, asJSON bool, res install.Result, p pl
 	for _, e := range p.Exports {
 		out.Exports = append(out.Exports, exportOut{Name: e.Name, Value: e.Value})
 	}
+	return out
+}
+
+func printResult(stdout, stderr io.Writer, asJSON bool, res install.Result, p plan.Plan) int {
+	out := outputOf(res, p)
 	if asJSON {
 		return printJSON(stdout, out)
 	}

@@ -1,0 +1,5 @@
+{
+  "name": "handcheck-second",
+  "description": "Check by hand that a project's pack replaces the default.",
+  "steering": [{ "file": "steering.md", "load": "always" }]
+}

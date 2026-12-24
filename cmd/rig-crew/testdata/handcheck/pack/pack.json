@@ -1,0 +1,5 @@
+{
+  "name": "handcheck",
+  "description": "Check by hand that an activated pack loads.",
+  "steering": [{ "file": "steering.md", "load": "always" }]
+}

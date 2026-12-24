@@ -1,0 +1,412 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/AindriuB/rig-crew/internal/activate"
+	"github.com/AindriuB/rig-crew/internal/catalog"
+	"github.com/AindriuB/rig-crew/internal/harness"
+	"github.com/AindriuB/rig-crew/internal/install"
+	"github.com/AindriuB/rig-crew/internal/model"
+	"github.com/AindriuB/rig-crew/internal/plan"
+	"github.com/AindriuB/rig-crew/internal/rigcli"
+)
+
+const useUsage = "usage: rig-crew use <profile>[,<profile>] (--global | --project DIR) [--harness claude] [--dry-run] [--json]\n" +
+	"       rig-crew use --off (--global | --project DIR | --session NAME) [--dry-run] [--json]"
+
+type useOut struct {
+	installOut
+	Outdated []outdatedOut `json:"outdated"`
+}
+
+// outdatedOut is a project to refresh (Command) or one that cannot be checked (Reason).
+type outdatedOut struct {
+	Project  string   `json:"project"`
+	Profiles []string `json:"profiles"`
+	Command  string   `json:"command,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+}
+
+func (o outdatedOut) String() string {
+	if o.Reason != "" {
+		return fmt.Sprintf("outdated %s: cannot check: %s", o.Project, o.Reason)
+	}
+	return fmt.Sprintf("outdated %s: refresh with: %s", o.Project, o.Command)
+}
+
+// activator composes and renders activations of one harness.
+type activator struct {
+	h    harness.Harness
+	c    *catalog.Catalog
+	home string
+}
+
+func homeScope(home string) plan.Scope { return plan.Scope{Global: true, Base: home, Home: home} }
+
+// render turns a set into a plan. off may name packs of the set, which stay on.
+func (a activator) render(level string, scope plan.Scope, set activate.Set, off []string, session string) (plan.Plan, error) {
+	req := harness.ActivationRequest{
+		Level: level, Scope: scope, Profiles: set.Profiles, Packs: set.Packs, Actor: set.Actor,
+		Allow: set.Allow, Deny: set.Deny, ShellAllow: set.ShellAllow, SessionName: session,
+	}
+	for _, n := range off {
+		if !slices.Contains(packNames(set), n) && !slices.Contains(req.Off, n) {
+			req.Off = append(req.Off, n)
+		}
+	}
+	if set.Workflow != "" {
+		wf, err := a.c.Workflow(set.Workflow)
+		if err != nil {
+			return plan.Plan{}, err
+		}
+		req.Workflow = wf
+	}
+	return a.h.RenderActivation(a.c, req)
+}
+
+func packNames(set activate.Set) []string {
+	var out []string
+	for _, p := range set.Packs {
+		out = append(out, p.Name)
+	}
+	return out
+}
+
+// ready composes the profiles and checks that the set can be switched on.
+func (a activator) ready(ctx context.Context, d deps, st install.State, profiles []string) (activate.Set, error) {
+	set, err := activate.Compose(a.c, profiles)
+	if err != nil {
+		return set, err
+	}
+	installed := installedPacks(st, a.h.Name())
+	var missing []string
+	for _, n := range packNames(set) {
+		ok := installed[n] != ""
+		if reg, has := a.h.Registration(n, a.home); has {
+			ok = ok && slices.ContainsFunc(st.Packs, func(p install.PackState) bool { return p.Scope == "global" && p.Owner == reg.Owner })
+		}
+		if !ok {
+			missing = append(missing, n)
+		}
+	}
+	if len(missing) > 0 {
+		line := "rig-crew install " + strings.Join(missing, " ")
+		if a.h.Name() != "claude" {
+			line += " --harness " + a.h.Name()
+		}
+		return set, fmt.Errorf("packs not installed: %s\nrun: %s", strings.Join(missing, ", "), line)
+	}
+	if set.MinRig != "" {
+		if err := (&rigcli.Client{Runner: d.Rig}).RequireMin(ctx, set.MinRig); err != nil {
+			return set, err
+		}
+	}
+	return set, nil
+}
+
+// lessSpecific lists the activations above the one being made: the global one
+// and, for a session started in cwd, those of cwd and its parents.
+func lessSpecific(st install.State, harnessName, cwd string) []install.ActivationState {
+	var out []install.ActivationState
+	for _, a := range st.Activations {
+		if a.Harness != harnessName {
+			continue
+		}
+		if a.Level == install.LevelGlobal || a.Level == install.LevelProject && cwd != "" && within(cwd, a.Project) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// within reports whether dir is parent or inside it.
+func within(dir, parent string) bool {
+	for {
+		if sameDir(dir, parent) {
+			return true
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return false
+		}
+		dir = up
+	}
+}
+
+func packsOf(levels []install.ActivationState) []string {
+	var out []string
+	for _, l := range levels {
+		out = append(out, l.Packs...)
+	}
+	return out
+}
+
+// denyReports warns where a deny of a level above covers an allow of the set,
+// because a deny at any level wins.
+func (a activator) denyReports(levels []install.ActivationState, set activate.Set) []plan.Report {
+	var out []plan.Report
+	for _, l := range levels {
+		where := "global"
+		if l.Level == install.LevelProject {
+			where = "project " + l.Project
+		}
+		for _, n := range l.Packs {
+			p, err := a.c.Pack(n)
+			if err != nil {
+				out = append(out, plan.Report{Code: "less-specific-deny-unknown", Message: fmt.Sprintf(
+					"pack %q, active at %s level, cannot be read, so its denies are not checked: %v", n, where, err)})
+				continue
+			}
+			for _, o := range activate.Overlaps([]model.Pack{p}, set.Packs) {
+				out = append(out, plan.Report{Code: "less-specific-deny", Message: fmt.Sprintf(
+					"the %s activation's deny %q of pack %q covers allow %q of pack %q, and the deny wins",
+					where, o.Deny, o.DenyPack, o.Allow, o.AllowPack)})
+			}
+		}
+	}
+	return out
+}
+
+// outdatedProjects applies each recorded project activation again as a dry run,
+// against a global activation of globalPacks for globalHarness.
+func outdatedProjects(ctx context.Context, d deps, home string, st install.State, globalHarness string, globalPacks []string) []outdatedOut {
+	out := []outdatedOut{}
+	c, loadErr := loadCatalog(d, home, "")
+	for _, a := range st.Activations {
+		if a.Level != install.LevelProject {
+			continue
+		}
+		var off []string
+		if a.Harness == globalHarness {
+			off = globalPacks
+		}
+		changed, err := false, loadErr
+		if err == nil {
+			changed, err = wouldChange(ctx, d, c, home, a, off)
+		}
+		o := outdatedOut{Project: a.Project, Profiles: a.Profiles}
+		switch {
+		case err != nil:
+			o.Reason = err.Error()
+		case changed:
+			o.Command = "rig-crew use " + strings.Join(a.Profiles, ",") + " --project " + quoteArg(a.Project)
+		default:
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+func wouldChange(ctx context.Context, d deps, c *catalog.Catalog, home string, a install.ActivationState, off []string) (bool, error) {
+	h, err := d.Registry.Lookup(a.Harness)
+	if err != nil {
+		return false, err
+	}
+	set, err := activate.Compose(c, a.Profiles)
+	if err != nil {
+		return false, err
+	}
+	p, err := activator{h, c, home}.render(install.LevelProject, plan.Scope{Base: a.Project, Home: home}, set, off, "")
+	if err != nil {
+		return false, err
+	}
+	res, err := install.Apply(ctx, p, install.Options{DryRun: true})
+	return res.Changed, err
+}
+
+var plainArg = regexp.MustCompile(`^[A-Za-z0-9_./:\\-]+$`)
+
+// quoteArg quotes a path for a command the user copies.
+func quoteArg(s string) string {
+	switch {
+	case plainArg.MatchString(s):
+		return s
+	case runtime.GOOS == "windows":
+		return `"` + s + `"`
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// realDir is the absolute path of an existing path with its symlinks followed,
+// so that two spellings of a project name it once.
+func realDir(path string) (string, error) {
+	// Links are followed before any cleaning, which would drop "link/..". A
+	// relative path is joined by hand to the real working directory for that.
+	if !filepath.IsAbs(path) && filepath.VolumeName(path) == "" && !strings.HasPrefix(filepath.ToSlash(path), "/") {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		if wd, err = filepath.EvalSymlinks(wd); err != nil {
+			return "", err
+		}
+		path = wd + string(filepath.Separator) + path
+	}
+	p, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(p)
+}
+
+func sameDir(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
+// projectDir resolves --project; false, after saying why, is a usage error.
+func projectDir(name, arg, home string, stderr io.Writer) (string, bool) {
+	dir, err := realDir(arg)
+	if err == nil {
+		var fi os.FileInfo
+		if fi, err = os.Stat(dir); err == nil && !fi.IsDir() {
+			err = errors.New("not a directory")
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory: %v\n", name, arg, err)
+		return "", false
+	}
+	if sameDir(dir, home) {
+		fmt.Fprintf(stderr, "rig-crew %s: --project %s is your home directory; use --global\n", name, arg)
+		return "", false
+	}
+	return dir, true
+}
+
+// splitProfiles reads <profile>[,<profile>]; false when a name is missing.
+func splitProfiles(list string) ([]string, bool) {
+	names := strings.Split(list, ",")
+	return names, !slices.Contains(names, "")
+}
+
+type useCmd struct {
+	cmdFlags
+	off     *bool
+	session *string
+}
+
+func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
+	cmd := useCmd{cmdFlags: *newFlags("use", stderr, false, false, false, true)}
+	cmd.harness = cmd.fs.String("harness", "claude", "harness name")
+	cmd.global = cmd.fs.Bool("global", false, "the user default")
+	cmd.project = cmd.fs.String("project", "", "one project directory")
+	cmd.off = cmd.fs.Bool("off", false, "remove the activation of the level")
+	cmd.session = cmd.fs.String("session", "", "with --off, the session record to clear")
+	names, ok := parseMixed(cmd.fs, args)
+	if !ok {
+		return 2
+	}
+	set := map[string]bool{}
+	cmd.fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	levels := 0
+	for _, on := range []bool{*cmd.global, *cmd.project != "", *cmd.session != ""} {
+		if on {
+			levels++
+		}
+	}
+	var profiles []string
+	valid := levels == 1 && (*cmd.off || !set["session"])
+	if *cmd.off {
+		valid = valid && len(names) == 0
+	} else if valid = valid && len(names) == 1; valid {
+		profiles, valid = splitProfiles(names[0])
+	}
+	if !valid {
+		fmt.Fprintln(stderr, useUsage)
+		return 2
+	}
+	home, ok := homeOf("use", d, stderr)
+	if !ok {
+		return 2
+	}
+	fail := failer("use", stderr)
+	h, err := d.Registry.Lookup(*cmd.harness)
+	if err != nil {
+		return fail(err)
+	}
+	project := ""
+	if *cmd.project != "" {
+		if project, ok = projectDir("use", *cmd.project, home, stderr); !ok {
+			return 2
+		}
+	}
+
+	var res install.Result
+	var reports []plan.Report
+	var globalPacks []string
+	if *cmd.off {
+		sd, owner := filepath.Join(home, ownState), "activation:"+install.LevelGlobal
+		switch {
+		case project != "":
+			sd, owner = filepath.Join(project, ownState), "activation:"+install.LevelProject
+		case *cmd.session != "":
+			owner = "session:" + *cmd.session
+		}
+		res, err = install.Remove(ctx, home, sd, owner, install.Options{DryRun: *cmd.dryRun})
+		if err != nil && !errors.Is(err, install.ErrNotInstalled) {
+			return fail(err)
+		}
+	} else {
+		c, err := loadCatalog(d, home, "")
+		if err != nil {
+			return fail(err)
+		}
+		st, err := install.ReadState(home, project)
+		if err != nil {
+			return fail(err)
+		}
+		a := activator{h, c, home}
+		composed, err := a.ready(ctx, d, st, profiles)
+		if err != nil {
+			return fail(err)
+		}
+		level, scope, above := install.LevelGlobal, homeScope(home), []install.ActivationState(nil)
+		if project != "" {
+			level, scope, above = install.LevelProject, plan.Scope{Base: project, Home: home}, lessSpecific(st, h.Name(), "")
+		}
+		p, err := a.render(level, scope, composed, packsOf(above), "")
+		if err != nil {
+			return fail(err)
+		}
+		if res, err = install.Apply(ctx, p, install.Options{DryRun: *cmd.dryRun}); err != nil {
+			return fail(err)
+		}
+		reports = append(p.Reports, a.denyReports(above, composed)...)
+		globalPacks = packNames(composed)
+	}
+
+	outdated := []outdatedOut{}
+	if *cmd.global {
+		// The command's own work is done, so a failure here does not change the exit code.
+		if st, err := install.ReadState(home, ""); err != nil {
+			fmt.Fprintf(stderr, "rig-crew use: cannot check which projects are outdated: %v\n", err)
+		} else {
+			outdated = outdatedProjects(ctx, d, home, st, h.Name(), globalPacks)
+		}
+	}
+	if *cmd.json {
+		for _, r := range reports {
+			fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
+		}
+		return printJSON(stdout, useOut{outputOf(res, plan.Plan{Reports: reports}), outdated})
+	}
+	code := printResult(stdout, stderr, false, res, plan.Plan{Reports: reports})
+	for _, o := range outdated {
+		fmt.Fprintln(stderr, o)
+	}
+	return code
+}
