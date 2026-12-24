@@ -135,13 +135,10 @@ func checkOverlap(packs []model.Pack) error {
 func wordPrefix(a, b string) bool { return a == b || strings.HasPrefix(b, a+" ") }
 
 // pickWorkflow returns the one workflow of the activation: the named one, else
-// the only one every role pack lists. Without a role pack there is none.
+// the only one every role pack lists. Without a role pack, an unnamed one is empty.
 func pickWorkflow(named []string, roles []model.Pack) (string, error) {
 	if len(named) > 1 {
 		return "", &WorkflowError{Workflows: named}
-	}
-	if len(roles) == 0 {
-		return "", nil
 	}
 	if len(named) == 1 {
 		for _, p := range roles {
@@ -150,6 +147,9 @@ func pickWorkflow(named []string, roles []model.Pack) (string, error) {
 			}
 		}
 		return named[0], nil
+	}
+	if len(roles) == 0 {
+		return "", nil
 	}
 	shared := sortedUnique(roles[0].Workflows)
 	for _, p := range roles[1:] {

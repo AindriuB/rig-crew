@@ -231,10 +231,12 @@ func TestCompose_UnnamedWorkflowNeedsExactlyOneShared(t *testing.T) {
 }
 
 func TestCompose_NoRolePackHasNoWorkflowOrActor(t *testing.T) {
-	c := load(t, []obj{capability("ui", nil)}, profile("p", "team", "ui"))
-	s := composed(t, c, "p")
-	equal(t, "Workflow", s.Workflow, "")
-	equal(t, "Actor", s.Actor, "")
+	c := load(t, []obj{capability("ui", nil)}, profile("named", "team", "ui"), profile("unnamed", "", "ui"))
+	for name, want := range map[string]string{"named": "team", "unnamed": ""} {
+		s := composed(t, c, name)
+		equal(t, "Workflow", s.Workflow, want)
+		equal(t, "Actor", s.Actor, "")
+	}
 }
 
 func TestCompose_SeveralRolePacksLeaveActorEmpty(t *testing.T) {
