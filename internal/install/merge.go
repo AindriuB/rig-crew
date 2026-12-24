@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/big"
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -79,10 +79,6 @@ func normNums(v any) any {
 	case json.Number:
 		// Strip decimal zeroes and adjust the exponent without expanding it.
 		mantissa, exponent, _ := strings.Cut(strings.ToLower(t.String()), "e")
-		var power big.Int
-		if exponent != "" {
-			power.SetString(exponent, 10)
-		}
 		digits, negative := strings.CutPrefix(mantissa, "-")
 		whole, fraction, _ := strings.Cut(digits, ".")
 		digits = strings.TrimLeft(whole+fraction, "0")
@@ -90,12 +86,12 @@ func normNums(v any) any {
 			return json.Number("0")
 		}
 		coefficient := strings.TrimRight(digits, "0")
-		power.Add(&power, big.NewInt(int64(len(digits)-len(coefficient)-len(fraction))))
+		power := addExponent(exponent, int64(len(digits)-len(coefficient)-len(fraction)))
 		if negative {
 			coefficient = "-" + coefficient
 		}
-		if power.Sign() != 0 {
-			coefficient += "e" + power.String()
+		if power != "0" {
+			coefficient += "e" + power
 		}
 		return json.Number(coefficient)
 	case map[string]any:
@@ -112,6 +108,41 @@ func normNums(v any) any {
 		return a
 	}
 	return v
+}
+
+// addExponent returns exp+delta as canonical decimal text, in linear time:
+// big.Int parses a long exponent in quadratic time. |delta| is at most the
+// number's length.
+func addExponent(exp string, delta int64) string {
+	negative := strings.HasPrefix(exp, "-")
+	mag := strings.TrimLeft(strings.TrimLeft(exp, "+-"), "0")
+	sign := ""
+	if negative {
+		sign = "-"
+	}
+	if len(mag) <= 18 { // cannot overflow with delta added
+		n, _ := strconv.ParseInt(sign+"0"+mag, 10, 64)
+		return strconv.FormatInt(n+delta, 10)
+	}
+	// |exp| dwarfs delta, so the sign stays and only the magnitude moves.
+	if negative {
+		delta = -delta
+	}
+	digits := []byte(mag)
+	carry := delta
+	for i := len(digits) - 1; i >= 0 && carry != 0; i-- {
+		n := int64(digits[i]-'0') + carry
+		carry, n = n/10, n%10
+		if n < 0 {
+			carry, n = carry-1, n+10
+		}
+		digits[i] = byte('0' + n)
+	}
+	out := strings.TrimLeft(string(digits), "0")
+	if carry > 0 {
+		out = strconv.FormatInt(carry, 10) + string(digits)
+	}
+	return sign + out
 }
 
 // decodeObject parses a settings file. It refuses what Go cannot write back
@@ -345,6 +376,9 @@ func applyMerge(cur fstate, m plan.JSONMerge, rel string, own *mergeRec, others 
 		}
 	}
 	for _, e := range m.Append {
+		if e.Raw != nil {
+			return mergeResult{conflict: fmt.Sprintf("%s is an append and cannot hold a raw value", strings.Join(e.Key, "."))}
+		}
 		parent, leaf, bad := locate(root, e.Key, true)
 		if bad != "" {
 			return mergeResult{conflict: bad}

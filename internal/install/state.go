@@ -26,10 +26,18 @@ func CreateFile(ctx context.Context, stateDir, path string, data []byte, opts Op
 	if path == stateDir || path == v2ManifestPath(stateDir) || path == filepath.Join(stateDir, "lock") {
 		return Result{}, fmt.Errorf("%s: %w", path, ErrOutsideRoot)
 	}
+	// Links are checked from the state dir, or below its parent for a path beside it.
+	linkBase, skipBase := stateDir, false
+	if below(stateDir, path) != nil {
+		linkBase, skipBase = filepath.Dir(stateDir), true
+		if err := below(linkBase, path); err != nil {
+			return Result{}, err
+		}
+	}
 	mp := v2ManifestPath(stateDir)
 	j := job{state: stateDir, targets: []target{
 		{path: mp, base: stateDir},
-		{path: path, base: filepath.Dir(path), skipBase: true},
+		{path: path, base: linkBase, skipBase: skipBase},
 	}}
 	j.compute = func(snap snapshot) (*outcome, error) {
 		out := &outcome{}

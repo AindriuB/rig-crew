@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -498,13 +499,25 @@ func TestApplyV2_ActivationRecordHasLowerCamelKeys(t *testing.T) {
 
 func TestRawEntry_NumbersCompareByValue(t *testing.T) {
 	e := newEnv(t)
-	e.write(e.p("settings.json"), `{"m":{"v":1.0}}`)
+	before := `{"m":{"v":1.0}}`
+	e.write(e.p("settings.json"), before)
 	p := e.v2("pack-a", nil)
 	p.Merges = []plan.JSONMerge{e.raw("m", `{"v":1}`)}
 	e.applyTwice(p)
-	// Removal leaves a value the user only reformatted.
-	e.write(e.p("settings.json"), `{"m":{"v":1e0}}`)
-	e.write(e.p("settings.json"), `{"m":{"v":1e0}}`)
+	if e.read(e.p("settings.json")) != before {
+		t.Fatal("an equal value was rewritten")
+	}
+	for _, mr := range readV2(t, e, e.gman()).Owners["pack-a"].Merges {
+		if len(mr.Entries) != 0 {
+			t.Fatalf("an adopted value was recorded: %+v", mr.Entries)
+		}
+	}
+	if err := e.remove(p.StateDir, "pack-a")(); err != nil {
+		t.Fatal(err)
+	}
+	if e.read(e.p("settings.json")) != before {
+		t.Fatal("removal touched a value rig-crew did not write")
+	}
 	q := e.v2("pack-b", nil)
 	q.Merges = []plan.JSONMerge{e.raw("n", `{"v":1}`)}
 	e.applyTwice(q)
@@ -669,5 +682,284 @@ func TestRejectOverlappingSettingsAtomically(t *testing.T) {
 				t.Fatal("rejected install mutated disk")
 			}
 		}
+	}
+}
+
+// linked makes link a symlink to a new directory under the home, and returns it.
+func (e env) linked(link string) string {
+	e.t.Helper()
+	other := filepath.Join(e.home, "elsewhere")
+	for _, d := range []string{other, filepath.Dir(link)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(other, link); err != nil {
+		e.t.Skipf("cannot create symlink: %v", err)
+	}
+	return other
+}
+
+func (e env) refusedLink(link, path string) {
+	e.t.Helper()
+	other := e.linked(link)
+	e.refusedBy("a SymlinkError for "+link, func(err error) bool {
+		var se *SymlinkError
+		return errors.As(err, &se) && se.Path == link
+	}, func() error {
+		_, err := CreateFile(context.Background(), filepath.Join(e.home, ".rig-crew"), path, []byte("{}"), Options{})
+		return err
+	})
+	if exists(filepath.Join(other, filepath.Base(path))) || exists(e.gman()) {
+		e.t.Fatal("wrote through a symlink")
+	}
+}
+
+func TestCreateFile_SymlinkedDirUnderStateDirRefused(t *testing.T) {
+	e := newEnv(t)
+	link := filepath.Join(e.home, ".rig-crew", "profiles")
+	e.refusedLink(link, filepath.Join(link, "dev.json"))
+}
+
+func TestCreateFile_SymlinkedDirBesideStateDirRefused(t *testing.T) {
+	e := newEnv(t)
+	link := filepath.Join(e.home, "profiles")
+	e.refusedLink(link, filepath.Join(link, "a.yaml"))
+}
+
+func TestCreateFile_PathOutsideStateParentRefused(t *testing.T) {
+	e := newEnv(t)
+	path := filepath.Join(t.TempDir(), "a.yaml")
+	e.refused(ErrOutsideRoot, func() error {
+		_, err := CreateFile(context.Background(), filepath.Join(e.home, ".rig-crew"), path, []byte("x"), Options{})
+		return err
+	})
+	if exists(path) {
+		t.Fatal("file written")
+	}
+}
+
+func TestApplyV2_WorkflowInHomeRefused(t *testing.T) {
+	e := newEnv(t)
+	p := e.v2Project("pack-p", map[string]string{"a.md": "A"}, "")
+	p.Workflow = &plan.WorkflowFile{Name: "wf", Path: filepath.Join(e.home, "wf.json"), Data: []byte("{}")}
+	// No global manifest yet, so only the home check can refuse this.
+	e.refused(ErrOutsideRoot, e.applyErr(p))
+	g := e.v2("pack-g", map[string]string{"g.md": "G"})
+	e.applyTwice(g)
+	gm := e.read(e.gman())
+	e.refused(ErrOutsideRoot, e.applyErr(p))
+	if e.read(e.gman()) != gm {
+		t.Fatal("global manifest changed")
+	}
+	if err := e.remove(g.StateDir, g.Owner)(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyV2_WorkflowBesideStateDirRefused(t *testing.T) {
+	e := newEnv(t)
+	p := e.v2Project("pack-p", map[string]string{"a.md": "A"}, "")
+	p.Workflow = &plan.WorkflowFile{Name: "wf", Path: filepath.Join(e.proj(), "wf.json"), Data: []byte("{}")}
+	e.refused(ErrOutsideRoot, e.applyErr(p))
+}
+
+func TestApplyV2_RawInAppendRefused(t *testing.T) {
+	e := newEnv(t)
+	e.applyTwice(e.v2("pack-g", map[string]string{"g.md": "G"}))
+	e.write(e.p("settings.json"), `{"keep":1}`)
+	p := e.v2("pack-a", nil)
+	p.Merges = []plan.JSONMerge{{Path: e.p("settings.json"), Append: []plan.Entry{{Key: []string{"permissions", "allow"}, Raw: []byte(`"Bash(x)"`)}}}}
+	gm := e.read(e.gman())
+	e.refusedBy("a conflict naming permissions.allow", func(err error) bool {
+		var ce *ConflictError
+		return errors.As(err, &ce) && strings.Contains(err.Error(), "permissions.allow")
+	}, e.applyErr(p))
+	if e.read(e.p("settings.json")) != `{"keep":1}` || e.read(e.gman()) != gm {
+		t.Fatal("wrote despite conflict")
+	}
+}
+
+func TestRawEntry_HugeMantissaRefused(t *testing.T) {
+	e := newEnv(t)
+	path := filepath.Join(e.proj(), ".claude", "settings.json")
+	before := `{"m":{"v":1` + strings.Repeat("0", 4_000_000) + `}}`
+	e.write(path, before)
+	p := e.v2Project("pack-a", nil, "")
+	p.Merges = []plan.JSONMerge{{Path: path, Set: []plan.Entry{{Key: []string{"m"}, Raw: []byte(`{"v":1}`)}}}}
+	start := time.Now()
+	e.refusedBy("a ConflictError", func(err error) bool {
+		var ce *ConflictError
+		return errors.As(err, &ce)
+	}, e.applyErr(p))
+	if e.read(path) != before || exists(e.projSD()) {
+		t.Fatal("wrote despite conflict")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("took %v", d)
+	}
+}
+
+func TestRawEntry_ExtremeExponentsCompareExactly(t *testing.T) {
+	eq := func(a, b string) bool { return valEq(json.Number(a), json.Number(b)) }
+	for _, c := range [][2]string{{"1e999999999", "2e999999999"}, {"1e-999999999", "0"}, {"1e99999999999999999999", "1e99999999999999999998"}} {
+		if eq(c[0], c[1]) {
+			t.Errorf("%s equals %s", c[0], c[1])
+		}
+	}
+	for _, c := range [][2]string{
+		{"1e99999999999999999999", "10e99999999999999999998"},
+		{"100e99999999999999999999", "1E+100000000000000000001"},
+		{"1e-1000000000000000000000", "0.1e-999999999999999999999"},
+		{"-10e-1000000000000000000000", "-1e-999999999999999999999"},
+		{"1", "1.0"}, {"1", "1e0"}, {"1", "10e-1"}, {"1", "0.1e1"}, {"1", "1e-00"},
+	} {
+		if !eq(c[0], c[1]) {
+			t.Errorf("%s differs from %s", c[0], c[1])
+		}
+	}
+}
+
+func TestRawEntry_HugeExponentTextIsFast(t *testing.T) {
+	n := json.Number("10e" + strings.Repeat("9", 4_000_000))
+	start := time.Now()
+	if !valEq(n, json.Number("1e1"+strings.Repeat("0", 4_000_000))) {
+		t.Fatal("equal numbers differ")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v", d)
+	}
+}
+
+// nested applies an owner at first, then expects the one at second to be refused.
+func (e env) nested(first, second string) {
+	e.t.Helper()
+	owner := func(name, root string) plan.Plan {
+		p := e.v2(name, nil)
+		p.Root = root
+		p.Files = []plan.File{{Path: filepath.Join(root, name+".md"), Data: []byte(name)}}
+		return p
+	}
+	e.applyTwice(owner("pack-a", first))
+	p := owner("pack-b", second)
+	e.refused(ErrOutsideRoot, e.applyErr(p))
+	if err := e.applyErr(p)(); !strings.Contains(err.Error(), first+" ") || !strings.Contains(err.Error(), second+" ") {
+		e.t.Fatalf("error does not name both roots: %v", err)
+	}
+}
+
+func TestApplyV2_NestedRootRefused(t *testing.T) {
+	e := newEnv(t)
+	e.nested(filepath.Join(e.home, "claude"), filepath.Join(e.home, "claude", "dev"))
+}
+
+func TestApplyV2_ContainingRootRefused(t *testing.T) {
+	e := newEnv(t)
+	e.nested(filepath.Join(e.home, "claude", "dev"), filepath.Join(e.home, "claude"))
+}
+
+func TestApplyV2_NestedRootRecordedUnderLockRefused(t *testing.T) {
+	e := newEnv(t)
+	outer := filepath.Join(e.home, "claude")
+	owner := func(name, root string) plan.Plan {
+		p := e.v2(name, nil)
+		p.Root = root
+		p.Files = []plan.File{{Path: filepath.Join(root, name+".md"), Data: []byte(name)}}
+		return p
+	}
+	b := owner("pack-b", filepath.Join(outer, "dev"))
+	var after string
+	_, err := Apply(context.Background(), b, Options{afterManifestRead: func() {
+		e.apply(owner("pack-a", outer))
+		after = e.read(e.gman())
+	}})
+	if !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("got %v", err)
+	}
+	if e.read(e.gman()) != after || exists(b.Files[0].Path) {
+		t.Fatal("wrote despite refusal")
+	}
+}
+
+// besideRefused expects a workflow in wfDir to be refused because of the
+// install manifest there, leaving that manifest as it was.
+func (e env) besideRefused(wfDir, manifest string) {
+	e.t.Helper()
+	before := e.read(manifest)
+	p := e.v2Project("pack-p", map[string]string{"a.md": "A"}, "")
+	p.Workflow = &plan.WorkflowFile{Name: "wf", Path: filepath.Join(wfDir, "wf.json"), Data: []byte("{}")}
+	e.refused(ErrOutsideRoot, e.applyErr(p))
+	if err := e.applyErr(p)(); !strings.Contains(err.Error(), manifest) {
+		e.t.Fatalf("error does not name %s: %v", manifest, err)
+	}
+	if e.read(manifest) != before {
+		e.t.Fatal("install manifest changed")
+	}
+}
+
+// packQ is a pack whose state dir is <home>/q/.rig-crew.
+func (e env) packQ() plan.Plan {
+	q := filepath.Join(e.home, "q")
+	p := e.v2("pack-q", nil)
+	p.StateDir = filepath.Join(q, ".rig-crew")
+	p.Root = filepath.Join(q, ".claude")
+	p.Files = []plan.File{{Path: filepath.Join(p.Root, "q.md"), Data: []byte("Q")}}
+	return p
+}
+
+func TestApplyV2_WorkflowBesideOtherV2ManifestRefused(t *testing.T) {
+	e := newEnv(t)
+	q := e.packQ()
+	e.applyTwice(q)
+	e.besideRefused(filepath.Dir(q.StateDir), v2ManifestPath(q.StateDir))
+	if err := e.remove(q.StateDir, q.Owner)(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyV2_WorkflowBesideV1ManifestRefused(t *testing.T) {
+	e := newEnv(t)
+	e.applyTwice(e.plan("dev", map[string]string{"d.md": "D"}))
+	e.besideRefused(e.root, manifestPath(e.root))
+	if _, err := Uninstall(context.Background(), e.root, "dev", Options{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyV2_WorkflowBesideOtherVersionOrMistypedRolesRefused(t *testing.T) {
+	for _, content := range []string{
+		`{"version":2,"owners":{},"roles":[]}`,
+		`{"version":2,"owners":{},"roles":"x"}`,
+		`{"version":1,"roles":[]}`,
+		`{"version":1,"roles":"x"}`,
+		`{"version":1,"roles":false}`,
+		`{"version":3,"owners":{"x":{}}}`,
+		`{"owners":{"x":{}}}`,
+	} {
+		t.Run(content, func(t *testing.T) {
+			e := newEnv(t)
+			q := e.packQ()
+			e.write(v2ManifestPath(q.StateDir), content)
+			e.besideRefused(filepath.Dir(q.StateDir), v2ManifestPath(q.StateDir))
+		})
+	}
+}
+
+func TestApplyV2_WorkflowBesideManifestCreatedUnderLockRefused(t *testing.T) {
+	e := newEnv(t)
+	q := e.packQ()
+	p := e.v2Project("pack-p", map[string]string{"a.md": "A"}, "")
+	p.Workflow = &plan.WorkflowFile{Name: "wf", Path: filepath.Join(e.home, "q", "wf.json"), Data: []byte("{}")}
+	mp := v2ManifestPath(q.StateDir)
+	var after string
+	_, err := Apply(context.Background(), p, Options{afterManifestRead: func() {
+		e.apply(q)
+		after = e.read(mp)
+	}})
+	if !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("got %v", err)
+	}
+	if e.read(mp) != after || exists(p.Workflow.Path) || exists(p.Files[0].Path) {
+		t.Fatal("wrote despite refusal")
 	}
 }
