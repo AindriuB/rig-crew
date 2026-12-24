@@ -26,10 +26,6 @@ append permissions.allow Bash(glab mr list *)
 append permissions.allow Bash(glab mr view *)
 append permissions.allow Bash(glab repo view *)
 append permissions.deny Bash(rig task finish *)
-append permissions.deny Bash(rig task new *)
-append permissions.deny Bash(rig tracker pull *)
-append permissions.deny Bash(rig tracker push *)
-append permissions.deny Bash(rig tracker report *)
 set enabledPlugins.tester@rig-crew-tester true
 set env.RIG_WORKFLOW /home/u/.rig/workflows/solo.json
 set env.RIG_ACTOR tester
