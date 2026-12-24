@@ -2,6 +2,7 @@ package catalog_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"reflect"
@@ -142,6 +143,30 @@ func TestPack_RequiresRules(t *testing.T) {
 	if _, err := catalog.Load(withFiles(ok), nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A walk of every path takes exponential time on this input and times out.
+func TestPack_SharedRequiresLoadInLinearTime(t *testing.T) {
+	const n = 60
+	m := map[string]string{}
+	for i := 0; i < n; i++ {
+		var req []string
+		for j := i + 1; j <= i+2 && j < n; j++ {
+			req = append(req, fmt.Sprintf(`"p%d"`, j))
+		}
+		m[fmt.Sprintf("packs/p%d/pack.json", i)] = fmt.Sprintf(`{"name": "p%d", "description": "d", "requires": [%s]}`, i, strings.Join(req, ", "))
+	}
+	if _, err := catalog.Load(withFiles(m), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPack_CycleBehindSharedRequiresFound(t *testing.T) {
+	m := map[string]string{}
+	for name, req := range map[string]string{"a": `["b", "c"]`, "b": `["c"]`, "c": `["b"]`} {
+		m["packs/"+name+"/pack.json"] = `{"name": "` + name + `", "description": "d", "requires": ` + req + `}`
+	}
+	loadErr(t, withFiles(m), "requires cycle", "a -> b -> c -> b")
 }
 
 const localSkill = "---\nname: lint\ndescription: Lints\n---\nbody\n"
@@ -476,4 +501,69 @@ func TestPack_SteeringSkillNamesUniqueInOnePack(t *testing.T) {
 	m := steeringPack(`{"file": "guide.md", "load": "on-demand", "description": "d"}, {"file": "guide.txt", "load": "paths", "paths": ["*.go"], "description": "d"}`)
 	m["packs/developer/guide.md"], m["packs/developer/guide.txt"] = "x", "y"
 	loadErr(t, withFiles(m), "packs/developer/pack.json", `renders as a skill named "guide"`, "another steering file")
+}
+
+// rejectedBySchema applies the steering item's if/then clause for the entry's load.
+func rejectedBySchema(t *testing.T, item, entry map[string]any) bool {
+	t.Helper()
+	clauses, _ := item["allOf"].([]any)
+	matched, rejected := 0, false
+	for _, c := range clauses {
+		clause := c.(map[string]any)
+		load := clause["if"].(map[string]any)["properties"].(map[string]any)["load"].(map[string]any)["const"]
+		if load != entry["load"] {
+			continue
+		}
+		matched++
+		then := clause["then"].(map[string]any)
+		required, _ := then["required"].([]any)
+		for _, k := range required {
+			if _, ok := entry[k.(string)]; !ok {
+				rejected = true
+			}
+		}
+		if not, ok := then["not"].(map[string]any); ok {
+			for _, k := range not["required"].([]any) {
+				if _, ok := entry[k.(string)]; ok {
+					rejected = true
+				}
+			}
+		}
+	}
+	if matched != 1 {
+		t.Fatalf("%d schema clauses match load %v, want 1", matched, entry["load"])
+	}
+	return rejected
+}
+
+func TestSchema_SteeringLoadRulesMatchLoader(t *testing.T) {
+	item := schemaOf(t, "pack.schema.json")["properties"].(map[string]any)["steering"].(map[string]any)["items"].(map[string]any)
+	cases := []struct {
+		entry    string
+		rejected bool
+	}{
+		{`{"file":"go.md","load":"paths"}`, true},
+		{`{"file":"go.md","load":"paths","paths":["*.go"]}`, true},
+		{`{"file":"d.md","load":"on-demand"}`, true},
+		{`{"file":"d.md","load":"on-demand","description":"d","paths":["*.go"]}`, true},
+		{`{"file":"R.md","load":"always","paths":["*.go"]}`, true},
+		{`{"file":"R.md","load":"always"}`, false},
+		{`{"file":"go.md","load":"paths","paths":["*.go"],"description":"d"}`, false},
+		{`{"file":"d.md","load":"on-demand","description":"d"}`, false},
+	}
+	for _, c := range cases {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(c.entry), &entry); err != nil {
+			t.Fatal(err)
+		}
+		m := steeringPack(c.entry)
+		m["packs/developer/"+entry["file"].(string)] = "x"
+		_, err := catalog.Load(withFiles(m), nil)
+		if (err != nil) != c.rejected {
+			t.Errorf("loader, %s: error %v, want rejected=%v", c.entry, err, c.rejected)
+		}
+		if got := rejectedBySchema(t, item, entry); got != c.rejected {
+			t.Errorf("schema, %s: rejected=%v, want %v", c.entry, got, c.rejected)
+		}
+	}
 }
