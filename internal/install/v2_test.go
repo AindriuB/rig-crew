@@ -926,13 +926,15 @@ func TestApplyV2_WorkflowBesideV1ManifestRefused(t *testing.T) {
 	}
 }
 
-func TestApplyV2_WorkflowBesideMistypedRolesRefused(t *testing.T) {
+func TestApplyV2_WorkflowBesideOtherVersionOrMistypedRolesRefused(t *testing.T) {
 	for _, content := range []string{
 		`{"version":2,"owners":{},"roles":[]}`,
 		`{"version":2,"owners":{},"roles":"x"}`,
 		`{"version":1,"roles":[]}`,
 		`{"version":1,"roles":"x"}`,
 		`{"version":1,"roles":false}`,
+		`{"version":3,"owners":{"x":{}}}`,
+		`{"owners":{"x":{}}}`,
 	} {
 		t.Run(content, func(t *testing.T) {
 			e := newEnv(t)
