@@ -1,0 +1,252 @@
+harness: claude
+role: planning-core
+scope: global
+root: /home/u/.rig-crew/claude
+
+== file /home/u/.rig-crew/claude/planning-core/.claude-plugin/marketplace.json
+{"name":"rig-crew-planning-core","owner":{"name":"rig-crew"},"plugins":[{"name":"planning-core","source":"./plugins/planning-core","description":"Shared planning skills and the item contract that planning role packs build on."}]}
+
+== file /home/u/.rig-crew/claude/planning-core/plugins/planning-core/.claude-plugin/plugin.json
+{"name":"planning-core","version":"0.0.1","description":"Shared planning skills and the item contract that planning role packs build on."}
+
+== file /home/u/.rig-crew/claude/planning-core/plugins/planning-core/skills/breakdown/SKILL.md
+---
+name: breakdown
+description: Use to split one item into child items and hand the agreed list to push-tree.
+---
+# Break an item into children
+
+Propose children for one item, agree the list with the user, then create them.
+
+## Actor
+
+Every `rig` write passes `--actor <role>`, where the role is `product-owner`
+or `tech-lead`. Use `RIG_ACTOR` when it is set; otherwise ask the user once per
+session which role they are acting as.
+
+## Steps
+
+1. Read `rig-crew-planning.json` (defaults when absent). Run
+   `rig task show <task> --json` to see the item's state. If `breakdown` is
+   `after` and the item is not yet planned, say this skill is skipped for now
+   and stop.
+2. Read the item's fields. Use the next level down in `levels` as the child
+   level, and a `kind` from `kinds` for each child.
+3. Propose the children as a list. For each give a title and the product
+   fields it needs: `problem`, `audience`, `outcome`, `scope`, `non-goals`,
+   `acceptance`, `priority`. Keep each child small enough to plan alone, and
+   say which children depend on which.
+4. Revise the list with the user until they agree. Create nothing yet.
+5. Hand the agreed list, with its parent, to the `push-tree` skill, which
+   creates the children. Do not run `rig task new` here.
+
+== file /home/u/.rig-crew/claude/planning-core/plugins/planning-core/skills/item-contract/SKILL.md
+---
+name: item-contract
+description: Use to check the fields of a work item, the team settings file and which role drafts, enriches and plans it.
+---
+# Item contract
+
+The fields each work item carries, held as rig task fields.
+
+| Field | rig type | Inputs | Meaning |
+|---|---|---|---|
+| `needs` | enum `product`, `tech`, `both` | shared | which inputs the item needs before planned |
+| `kind` | string | shared | one of the team settings `kinds` |
+| parent | rig parent link (`rig task parent`) | shared | the item above this one |
+| `problem` | text | product | the problem or need |
+| `source` | string | product | where the need came from: a link, a person or an issue key |
+| `audience` | text | product | who it is for |
+| `outcome` | text | product | the outcome or success measure, and how it is observed |
+| `scope` | text | product | what is in scope |
+| `non-goals` | text | product | what is out of scope |
+| `acceptance` | list | product | testable acceptance criteria |
+| `priority` | string | product | the priority |
+| `rationale` | text | product | why that priority: value and risk |
+| `approach` | text | tech | an approach note, or a link to a decision record |
+| `nfrs` | list | tech | the applicable non-functional requirements |
+| `risks` | list | tech | each risk or unknown, closed by a spike (its slug) or `accepted` |
+| `depends` | tasks | tech | dependencies |
+| `size` | string | tech | size in the team's unit; empty when the unit is `none` |
+
+Pass each list field as a JSON array. A plain value is one item, and rig before
+1.3 splits it at commas:
+
+```
+rig task set <task> --field acceptance='["criterion one","criterion two"]' --actor <role>
+```
+
+## Team settings
+
+The committed file `rig-crew-planning.json` at the project root. Every key is
+optional; the defaults are
+
+```json
+{
+  "levels": ["feature", "task"],
+  "kinds": ["feature", "bug", "spike", "enabler", "chore"],
+  "estimate": "none",
+  "breakdown": "before",
+  "decisions": { "format": "adr", "dir": "docs/decisions", "when": "the choice is hard to reverse or crosses a component boundary" }
+}
+```
+
+`breakdown` is `before` or `after` commitment (the intake to planned move).
+`estimate` is `none` or the unit's name.
+
+## Coordination
+
+Whoever creates an item drafts it. The other role, `product-owner` or
+`tech-lead`, enriches it when `needs` says so. Either role moves it to planned
+once its needed inputs are in and the user says so.
+
+Readiness is guidance: never refuse an item because a contract field is empty.
+Say what is missing and let the user decide. Gates that the workflow itself
+sets on a move still apply.
+
+== file /home/u/.rig-crew/claude/planning-core/plugins/planning-core/skills/push-tree/SKILL.md
+---
+name: push-tree
+description: Use to create an agreed tree of items locally and push it to the tracker after a dry run and the user's yes.
+---
+# Create a tree and push it
+
+Create the items locally, then push the tree to the tracker. Push sends only
+title, body, type, parent and a marker label, so everything in the contract
+must be in the body first.
+
+## Actor
+
+Every `rig` write passes `--actor <role>`, where the role is `product-owner`
+or `tech-lead`. Use `RIG_ACTOR` when it is set; otherwise ask the user once per
+session which role they are acting as.
+
+## Steps
+
+1. Take the agreed list: the root (an existing item or a new one) and its
+   children, each with a title and fields.
+2. For each new item run
+   `rig task new --slug <slug> --title '<title>' --body '<body>' --actor <role>`.
+   If it exits 2 because the slug is taken, read the task that has it with
+   `rig task show <slug>`: reuse that task when it is the same item, otherwise
+   pick another slug and run it again. Then set the item's fields with
+   `rig task set <task> --field <name>=<value> --actor <role>` (`needs`,
+   `kind`, then the rest of the contract). Pass `acceptance`, `nfrs` and `risks` as JSON arrays,
+   `--field acceptance='["criterion one","criterion two"]'`. A plain value is
+   one item (before rig 1.3, it is split on commas).
+3. Link each child with `rig task parent <child> <parent> --actor <role>`.
+4. Write the contract into each item's body as Markdown sections, one
+   `## <field>` heading per filled field (`problem`, `source`, `audience`,
+   `outcome`, `scope`, `non-goals`, `acceptance`, `priority`, `rationale`,
+   `approach`, `nfrs`, `risks`, `depends`, `size`), before any push. Write
+   the body without an editor: build the Markdown body first and pass it to
+   the step 2 `rig task new` with `--body-file <path>` (in place of `--body`),
+   or use `rig task set <task> --field body='<body>' --actor <role>` for an
+   existing item that is not yet linked to the tracker. Never write the body of
+   an item already linked to the tracker (an existing root, say): the tracker
+   owns it, and `rig task set` refuses it. Do not run `rig task unlink` to get
+   round the refusal: the next push would create a duplicate issue. Never use
+   `rig task edit`, which opens an interactive editor.
+5. Run `rig tracker push <root> --tree --dry-run` and show the user the output.
+6. Ask whether to push. Push only after the user says yes:
+   `rig tracker push <root> --tree --actor <role>`. On anything but a clear
+   yes, stop; the local tree stays.
+7. Report what was created and pushed, by slug.
+
+== file /home/u/.rig-crew/claude/planning-core/plugins/planning-core/skills/research/SKILL.md
+---
+name: research
+description: Use to answer a code, domain or market question for an item and record the cited summary on it.
+---
+# Research a question
+
+Answer one question and keep the answer with the item.
+
+## Actor
+
+Every `rig` write passes `--actor <role>`, where the role is `product-owner`
+or `tech-lead`. Use `RIG_ACTOR` when it is set; otherwise ask the user once per
+session which role they are acting as.
+
+## Steps
+
+1. State the question and the item (`<task>`) it serves. Split a mixed
+   question into a code part and a domain part.
+2. Send a code question (what exists, what calls it, what a change touches) to
+   the `explorer` agent. Send a domain or market question (users, competitors,
+   standards, prior art) to the `researcher` agent. Run the two in parallel when
+   both are needed.
+3. Require each answer to cite its sources: `path:line` for code, links for
+   the web. Drop a claim you cannot cite, or mark it unverified.
+4. Write a short summary that keeps the citations and states what it means
+   for the item.
+5. Record it:
+   `rig note add <task> --kind research --text '<summary>' --actor <role>`.
+   Write an apostrophe inside the text as `'\''`.
+6. Tell the user what was found and where it was recorded.
+
+== file /home/u/.rig-crew/claude/planning-core/plugins/planning-core/skills/shape-item/SKILL.md
+---
+name: shape-item
+description: Use to fill the item contract for one work item, so it carries what its role needs before it is planned.
+---
+# Shape one item
+
+Fill the contract fields of one item. Readiness is guidance: never refuse an
+item and never gate on it. Report what is missing and let the user decide.
+
+## Actor
+
+Every `rig` write below passes `--actor <role>`, where the role is
+`product-owner` or `tech-lead`. Use the value of `RIG_ACTOR` when it is set.
+Otherwise ask the user once per session which role they are acting as, and
+reuse the answer.
+
+## Steps
+
+1. Read `rig-crew-planning.json` at the project root. Every key is optional;
+   when the file or a key is absent use the defaults: `levels`
+   `["feature","task"]`, `kinds` `["feature","bug","spike","enabler","chore"]`,
+   `estimate` `none`, `breakdown` `before`, `decisions` format `adr`, dir
+   `docs/decisions`.
+2. Name the item. Run `rig task show <task> --json` for an existing one, or
+   create it with `rig task new --slug <slug> --title '<title>' --actor <role>`.
+3. Set `needs` first, then `kind`, with
+   `rig task set <task> --field needs=<product|tech|both> --actor <role>` and
+   `rig task set <task> --field kind=<kind> --actor <role>`. `kind` must be one
+   of the team's `kinds`. If the item has a parent, link it with
+   `rig task parent <task> <parent> --actor <role>`.
+4. Fill the fields your role owns, asking the user for anything you cannot
+   find. Set each with `rig task set <task> --field <name>=<value> --actor <role>`.
+   - Product: `problem`, `source`, `audience`, `outcome` (the success measure
+     and how it is observed), `scope`, `non-goals`, `acceptance` (testable
+     criteria), `priority`, `rationale` (value and risk).
+   - Tech: `approach` (a note, or a link to a decision record when the
+     `decisions` threshold is met), `nfrs`, `risks` (each closed by a spike's
+     slug or `accepted`), `depends`, `size` (in the team's `estimate` unit;
+     leave empty when it is `none`).
+
+   `acceptance`, `nfrs` and `risks` are list fields. A plain value is one
+   item; before rig 1.3 it is split on commas, which breaks an entry like
+   "Given X, when Y, then Z" or "cold cache on deploy, accepted". Pass each as
+   a JSON array:
+   `--field acceptance='["criterion one","criterion two"]'`, and the same form
+   for `nfrs` and `risks`.
+
+   Do not overwrite a field the other role has filled unless the user asks.
+5. List the fields still empty for the inputs the item needs: product fields
+   when `needs` is `product` or `both`, tech fields when `tech` or `both`. Show
+   the list; do not block on it.
+6. Move the item to planned only when its needed inputs are in and the user
+   says so: `rig task move <task> planned --actor <role>`. Either role may do
+   this. If inputs are missing and the user still says so, say what is
+   missing, then follow the user.
+
+== registration registration:rig-crew-planning-core:claude
+harness: claude
+role: planning-core
+scope: global
+root: /home/u/.claude
+
+== merge /home/u/.claude/settings.json
+set extraKnownMarketplaces.rig-crew-planning-core {"source":{"source":"directory","path":"/home/u/.rig-crew/claude/planning-core"}}
