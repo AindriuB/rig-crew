@@ -77,7 +77,7 @@ missing, never refuse to proceed.
 4. Walk the NFR checklist, asking whether each applies: security, performance,
    reliability, operability, accessibility, data and privacy, compatibility.
    Set `nfrs` to the list of those that apply, each with its target. It is a list field, so pass a JSON array; a plain
-   value is split on commas and breaks an entry that contains one:
+   value is one item (before rig 1.3, it is split on commas):
    `rig task set <task> --field nfrs='["performance: p95 under 200 ms","security: no PII in logs"]' --actor tech-lead`
 5. Set `risks`: every risk or unknown gets a closing entry, either the slug of
    a spike task that will resolve it or `accepted`. Offer to create a spike

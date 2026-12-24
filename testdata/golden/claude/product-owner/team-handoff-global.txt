@@ -83,7 +83,7 @@ Fill `scope`, `non-goals` and `acceptance` on one item.
    rig task set <task> --field scope='<text>' --field non-goals='<text>' --field acceptance='["<criterion>","<criterion>"]' --actor product-owner
    ```
    Pass `acceptance` as one JSON array of strings, one per criterion. A plain
-   value is split on commas, which would cut a criterion that contains one.
+   value is one criterion (before rig 1.3, it is cut at each comma).
 6. Read `needs` from the item. If it is `tech` or `both`, say that the tech
    lead enriches the item next, and leave the technical fields alone.
 
