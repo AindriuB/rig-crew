@@ -67,8 +67,8 @@ User scope, `run-user.sh`, both keys in the user `settings.json`, no project set
   `none, i got a letter`, so the log records no trust dialog. The user later said the letter was a
   message from Anthropic, not a question about the folder, so no trust prompt was reported. T3 and T4
   also kept the store T2 filled, so the runs alone do not separate a trust record from the
-  registration in the store. The runs are consistent with the documented gate; the docs are what name it. After trust, only
-  `.claude/settings.local.json` was run.
+  registration in the store. The runs are consistent with the documented gate; the docs are what
+  name it. After trust, only `.claude/settings.local.json` was run.
 - User scope (unanswered in task 20): both keys work, with no trust step (U1, U1b). U1 loaded the
   plugins although the store did not yet list `spikemkt`; U1b's store did.
 - One marketplace holds several plugins: yes. Both packs' markers come from `spikemkt` (run 1, T3,
