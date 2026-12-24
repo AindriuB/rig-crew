@@ -23,7 +23,21 @@
           "load": { "enum": ["always", "paths", "on-demand"] },
           "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
           "description": { "type": "string", "minLength": 1 }
-        }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "load": { "const": "paths" } } },
+            "then": { "required": ["paths", "description"] }
+          },
+          {
+            "if": { "properties": { "load": { "const": "on-demand" } } },
+            "then": { "required": ["description"], "not": { "required": ["paths"] } }
+          },
+          {
+            "if": { "properties": { "load": { "const": "always" } } },
+            "then": { "not": { "required": ["paths"] } }
+          }
+        ]
       }
     },
     "agents": { "$ref": "#/$defs/names" },

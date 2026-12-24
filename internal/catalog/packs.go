@@ -434,10 +434,11 @@ func (c *Catalog) checkPack(pe packEntry) error {
 			return fmt.Errorf("%s: pack %q requires %q, which is a role pack; requires may name only capability packs", at, p.Name, r)
 		}
 	}
-	return c.checkCycle(pe, []string{p.Name})
+	return c.checkCycle(pe, []string{p.Name}, map[string]bool{})
 }
 
-func (c *Catalog) checkCycle(pe packEntry, chain []string) error {
+// done holds the packs already proved cycle-free, so each is walked once.
+func (c *Catalog) checkCycle(pe packEntry, chain []string, done map[string]bool) error {
 	for _, r := range pe.pack.Requires {
 		for _, seen := range chain {
 			if seen == r {
@@ -445,12 +446,13 @@ func (c *Catalog) checkCycle(pe packEntry, chain []string) error {
 			}
 		}
 		dep, ok := c.packs[r]
-		if !ok {
+		if !ok || done[r] {
 			continue
 		}
-		if err := c.checkCycle(dep, append(chain, r)); err != nil {
+		if err := c.checkCycle(dep, append(chain, r), done); err != nil {
 			return err
 		}
+		done[r] = true
 	}
 	return nil
 }
