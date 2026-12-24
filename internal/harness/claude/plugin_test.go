@@ -184,6 +184,25 @@ func TestRenderPack_Layout(t *testing.T) {
 	}
 }
 
+// A pack may list its own local skill; it must still render once.
+func TestRenderPack_ListedLocalSkillOnce(t *testing.T) {
+	c := fixture(t, map[string]string{
+		"packs/dev/pack.json":             strings.Replace(pathsPack, `"skills":["tdd"]`, `"skills":["local","tdd"]`, 1),
+		"packs/dev/go.md":                 "Use gofmt.\n",
+		"packs/dev/release.md":            "Tag it.\n",
+		"packs/dev/skills/local/SKILL.md": "---\nname: local\ndescription: Local skill\n---\nLocal.\n",
+	})
+	n := 0
+	for _, f := range paths(renderPack(t, c, projScope)) {
+		if strings.HasSuffix(f, "skills/local/SKILL.md") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("skills/local/SKILL.md planned %d times", n)
+	}
+}
+
 func TestRenderPack_AlwaysSteeringHook(t *testing.T) {
 	p := renderPack(t, fixture(t, nil), homeScope)
 	if got := file(t, p, "plugins/dev/steering.md"); got != "Dev rules.\n" {
