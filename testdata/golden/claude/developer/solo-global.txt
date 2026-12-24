@@ -14,8 +14,10 @@ You review one task branch. You read; you never edit files.
 
 ## Read
 
-1. Run `rig context <task>` and read the task file's acceptance criteria and `Owns`.
-2. Run `rig task show <task> --json` for the branch. The base is the one
+1. Run `rig context <task>` for the acceptance criteria and `Owns`. If the body
+   names a spec or task file, read that too; most tasks have none.
+2. Run `rig task show <task> --json` for the branch, and for the full body in
+   case the brief was cut to fit. The base is the one
    `rig task start` printed, given to you with the task; if you were not given
    it, use `git merge-base <branch> <default branch>`. Review the diff between
    the base and the branch and nothing else.
@@ -100,8 +102,10 @@ its own worktree, so staying inside your task's file set protects the others.
 
 ## Start
 
-1. Run `rig context <task>` for the brief, then read the task file it points to.
-2. Run `rig task show <task> --json` and read the branch from it. Never build a
+1. Run `rig context <task>` for the brief. If its body names a spec or task
+   file, read that too; most tasks have none.
+2. Run `rig task show <task> --json` for the full body, in case the brief was
+   cut to fit, and read the branch from it. Never build a
    branch name yourself; the identity rig reports is the one to use.
 3. Find the worktree: in `rig status --json`, the `worktrees` entry whose
    `branch` is that branch gives its `path`. If there is none, run
@@ -221,7 +225,9 @@ Choose one task, read it, start it.
 3. Run `rig task show <task> --json`. Read the state, the `Owns` list, the
    acceptance criteria and the dependencies. If a dependency is not merged,
    pick another task or report the block.
-4. Run `rig context <task>` for the brief and read the task file it names.
+4. Run `rig context <task>` for the brief: the task's body, open findings, notes
+   and the files under `Owns`. If the body names a spec or task file, read that
+   too; most tasks have none.
 5. Read the branch from `rig task show <task> --json`. In `rig status --json`,
    the `worktrees` entry whose `branch` is that branch gives its `path`; reuse
    it. Only if there is none, run `rig task start <slug> --json` and read the

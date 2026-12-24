@@ -6,8 +6,10 @@ You review one task branch. You read; you never edit files.
 
 ## Read
 
-1. Run `rig context <task>` and read the task file's acceptance criteria and `Owns`.
-2. Run `rig task show <task> --json` for the branch. The base is the one
+1. Run `rig context <task>` for the acceptance criteria and `Owns`. If the body
+   names a spec or task file, read that too; most tasks have none.
+2. Run `rig task show <task> --json` for the branch, and for the full body in
+   case the brief was cut to fit. The base is the one
    `rig task start` printed, given to you with the task; if you were not given
    it, use `git merge-base <branch> <default branch>`. Review the diff between
    the base and the branch and nothing else.
