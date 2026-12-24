@@ -1,9 +1,15 @@
 harness: claude
 role: tester
-scope: project
-root: /work/proj/.claude
+scope: global
+root: /home/u/.rig-crew/claude
 
-== file /work/proj/.claude/agents/exploratory-tester.md
+== file /home/u/.rig-crew/claude/tester/.claude-plugin/marketplace.json
+{"name":"rig-crew-tester","owner":{"name":"rig-crew"},"plugins":[{"name":"tester","source":"./plugins/tester","description":"Tests a pull request's head and writes a review of what it finds."}]}
+
+== file /home/u/.rig-crew/claude/tester/plugins/tester/.claude-plugin/plugin.json
+{"name":"tester","version":"0.0.1","description":"Tests a pull request's head and writes a review of what it finds."}
+
+== file /home/u/.rig-crew/claude/tester/plugins/tester/agents/exploratory-tester.md
 ---
 name: exploratory-tester
 description: Exercises a change as a user would, outside the scripted suites, and reports each defect with steps to reproduce.
@@ -41,7 +47,7 @@ One entry per defect:
 
 If you found nothing, say what you tried. Never paste a full log or file contents.
 
-== file /work/proj/.claude/agents/explorer.md
+== file /home/u/.rig-crew/claude/tester/plugins/tester/agents/explorer.md
 ---
 name: explorer
 description: Answers a question about the code from the checkout first and from the forge when the checkout is not enough.
@@ -77,7 +83,7 @@ Cite every forge result by URL or `owner/repo#n`, as local results are cited by 
 
 A short answer first, then the citations. Never paste file contents.
 
-== file /work/proj/.claude/agents/tester.md
+== file /home/u/.rig-crew/claude/tester/plugins/tester/agents/tester.md
 ---
 name: tester
 description: Runs the build and suites for a pull request's head and reports pass or fail with the minimal failing detail.
@@ -111,33 +117,10 @@ detail: the test name, the assertion or error line, and the `path:line` it point
 to. Never paste a full log or file contents. End with the head SHA you tested, so
 the reader knows what the result covers.
 
-== file /work/proj/.claude/rules/rig-crew-tester.md
-# Tester rules
+== file /home/u/.rig-crew/claude/tester/plugins/tester/hooks/hooks.json
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"cat \"${CLAUDE_PLUGIN_ROOT}/steering.md\""}]}]}}
 
-You are the tester on a task loop run by `rig`. These rules hold for every session.
-
-- Work from the pull request. Read its head with `rig pr view <n>` and test
-  that head only.
-- Never edit source files, and never write to the forge. In solo mode, a request
-  to post a review is answered by recording the findings and saying the tester
-  does not post.
-- Never move a task, push a branch or open a pull request; the developer does that.
-- Every session is in solo mode; the caller need not say `solo`. Only the
-  session running pr-review adds findings, from the skill's Solo mode section,
-  after the step-5 head re-check. The `tester` and `exploratory-tester` agents
-  that session starts report problems to it and never run `rig finding add`.
-- The session running pr-review records each finding, non-blocking ones
-  included (P3 and NOTE as well as P1, P2, STYLE and SPEC), with
-  `rig finding add <task> --severity <S> --summary '<text>'
-  --path <path:line> --field by=tester`, leaving out `--path <path:line>` when
-  there is no location, and runs `rig finding list <task>` first.
-- Record decisions with `rig note add <task> --kind decision --text '<why>'`.
-- Before you say a result, run the check and read its output. Report a result that
-  changes on a rerun as a flake.
-- Report the minimal failing detail, never a full log, and cite `path:line`.
-- Keep secrets, tokens and paths from a person's machine out of every file.
-
-== file /work/proj/.claude/skills/pr-review/SKILL.md
+== file /home/u/.rig-crew/claude/tester/plugins/tester/skills/pr-review/SKILL.md
 ---
 name: pr-review
 description: Use to review one pull request by running the testers and writing a single review in a fixed format, or, in solo mode, to record findings directly.
@@ -210,7 +193,7 @@ whose `branch` field equals it. If no task matches, output `NO REVIEW: no task f
 and stop. Run `rig finding list <task>` next so you do not repeat an open finding. No
 header is needed. `P1`, `P2`, `STYLE` and `SPEC` block; `P3` and `NOTE` do not.
 
-== file /work/proj/.claude/skills/verification-before-completion/SKILL.md
+== file /home/u/.rig-crew/claude/tester/plugins/tester/skills/verification-before-completion/SKILL.md
 ---
 name: verification-before-completion
 description: Use before claiming any work is done, fixed or passing, to check the claim against fresh evidence.
@@ -238,285 +221,37 @@ proves it, in this turn, and read its output.
 
 Words such as "should", "probably" and "seems to" mean the claim is not yet verified.
 
-== merge /work/proj/.claude/settings.local.json
-append permissions.allow Bash(rig pr view *)
-append permissions.allow Bash(rig pr checks *)
-append permissions.allow Bash(rig task show *)
-append permissions.allow Bash(rig note add *)
-append permissions.allow Bash(rig finding add *)
-append permissions.allow Bash(rig finding list *)
-append permissions.allow Bash(rig task list *)
-append permissions.allow Bash(rig context *)
-append permissions.allow Bash(rig status *)
-append permissions.allow Bash(rig pr list *)
-append permissions.allow Bash(gh search *)
-append permissions.allow Bash(gh issue view *)
-append permissions.allow Bash(gh issue list *)
-append permissions.allow Bash(gh pr view *)
-append permissions.allow Bash(gh pr list *)
-append permissions.allow Bash(gh repo view *)
-append permissions.allow Bash(glab issue view *)
-append permissions.allow Bash(glab issue list *)
-append permissions.allow Bash(glab mr view *)
-append permissions.allow Bash(glab mr list *)
-append permissions.allow Bash(glab repo view *)
-append permissions.deny Bash(rig task finish *)
-append permissions.deny Bash(rig task new *)
-append permissions.deny Bash(rig tracker push *)
-append permissions.deny Bash(rig tracker pull *)
-append permissions.deny Bash(rig tracker report *)
-set env.RIG_WORKFLOW /home/u/.rig/workflows/solo.json
-set env.RIG_ACTOR tester
+== file /home/u/.rig-crew/claude/tester/plugins/tester/steering.md
+# Tester rules
 
-== workflow solo /home/u/.rig/workflows/solo.json
-{
-  "name": "solo",
-  "version": 1,
-  "initial": "planned",
-  "branch": "task/{slug}",
-  "states": {
-    "intake": {
-      "action": "refine",
-      "who": "human"
-    },
-    "planned": {
-      "action": "implement"
-    },
-    "implementing": {
-      "action": "review"
-    },
-    "changes": {
-      "action": "implement"
-    },
-    "reviewed": {
-      "action": "verify"
-    },
-    "verified": {
-      "action": "open-pr",
-      "shaBound": true
-    },
-    "pr_open": {
-      "action": "wait-ci",
-      "shaBound": true
-    },
-    "ci_green": {
-      "action": "pr-review",
-      "who": "human",
-      "shaBound": true
-    },
-    "ready": {
-      "action": "merge",
-      "who": "human",
-      "shaBound": true
-    },
-    "merged": {
-      "final": true
-    },
-    "stopped": {
-      "action": "decide",
-      "who": "human"
-    },
-    "resumed": {
-      "action": "resume",
-      "who": "human"
-    }
-  },
-  "onNewCommit": "implementing",
-  "transitions": [
-    {
-      "from": "planned",
-      "to": "intake"
-    },
-    {
-      "from": "intake",
-      "to": "planned",
-      "gates": [
-        {
-          "fieldSet": "owns"
-        },
-        {
-          "fieldSet": "spec"
-        }
-      ]
-    },
-    {
-      "from": "planned",
-      "to": "implementing",
-      "gates": [
-        {
-          "dependsIn": [
-            "merged"
-          ]
-        }
-      ]
-    },
-    {
-      "from": "changes",
-      "to": "implementing",
-      "gates": [
-        {
-          "counterBelow": {
-            "counter": "rounds",
-            "max": 4
-          }
-        }
-      ]
-    },
-    {
-      "from": "implementing",
-      "to": "reviewed",
-      "gates": [
-        {
-          "noOpenFindings": {
-            "severity": [
-              "P1",
-              "P2",
-              "STYLE",
-              "SPEC"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "from": [
-        "implementing",
-        "reviewed",
-        "verified",
-        "pr_open",
-        "ci_green",
-        "ready"
-      ],
-      "to": "changes",
-      "count": "rounds"
-    },
-    {
-      "from": "reviewed",
-      "to": "verified",
-      "takes": "sha",
-      "gates": [
-        {
-          "shaIsHead": true
-        }
-      ]
-    },
-    {
-      "from": "verified",
-      "to": "pr_open",
-      "takes": "pr"
-    },
-    {
-      "from": "pr_open",
-      "to": "ci_green",
-      "takes": "sha",
-      "gates": [
-        {
-          "shaIs": "verified"
-        }
-      ]
-    },
-    {
-      "from": "ci_green",
-      "to": "ready",
-      "gates": [
-        {
-          "noOpenFindings": {
-            "severity": [
-              "P1",
-              "P2",
-              "STYLE",
-              "SPEC"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "from": [
-        "verified",
-        "pr_open",
-        "ci_green",
-        "ready"
-      ],
-      "to": "merged",
-      "takes": "sha",
-      "gates": [
-        {
-          "shaIs": "verified"
-        }
-      ]
-    },
-    {
-      "from": "*",
-      "to": "stopped",
-      "takes": "reason"
-    },
-    {
-      "from": "stopped",
-      "to": "resumed",
-      "takes": "reason"
-    },
-    {
-      "from": "resumed",
-      "to": "implementing"
-    }
-  ],
-  "fields": {
-    "spec": {
-      "type": "string",
-      "context": true
-    },
-    "acceptance": {
-      "type": "list",
-      "context": true
-    },
-    "owns": {
-      "type": "paths",
-      "context": true,
-      "owns": true
-    },
-    "depends": {
-      "type": "tasks"
-    }
-  },
-  "findings": {
-    "severities": [
-      "P1",
-      "P2",
-      "P3",
-      "STYLE",
-      "SPEC",
-      "NOTE"
-    ],
-    "fields": {
-      "by": {
-        "type": "enum",
-        "values": [
-          "developer",
-          "tester",
-          "product-owner",
-          "scrum-master"
-        ]
-      }
-    }
-  },
-  "counters": [
-    "rounds"
-  ],
-  "tracker": {
-    "intake": {
-      "states": [
-        "intake"
-      ]
-    },
-    "map": {
-      "title": "title",
-      "body": "description"
-    },
-    "report": {
-      "status": {
-        "merged": "closed"
-      }
-    }
-  }
-}
+You are the tester on a task loop run by `rig`. These rules hold for every session.
+
+- Work from the pull request. Read its head with `rig pr view <n>` and test
+  that head only.
+- Never edit source files, and never write to the forge. In solo mode, a request
+  to post a review is answered by recording the findings and saying the tester
+  does not post.
+- Never move a task, push a branch or open a pull request; the developer does that.
+- Every session is in solo mode; the caller need not say `solo`. Only the
+  session running pr-review adds findings, from the skill's Solo mode section,
+  after the step-5 head re-check. The `tester` and `exploratory-tester` agents
+  that session starts report problems to it and never run `rig finding add`.
+- The session running pr-review records each finding, non-blocking ones
+  included (P3 and NOTE as well as P1, P2, STYLE and SPEC), with
+  `rig finding add <task> --severity <S> --summary '<text>'
+  --path <path:line> --field by=tester`, leaving out `--path <path:line>` when
+  there is no location, and runs `rig finding list <task>` first.
+- Record decisions with `rig note add <task> --kind decision --text '<why>'`.
+- Before you say a result, run the check and read its output. Report a result that
+  changes on a rerun as a flake.
+- Report the minimal failing detail, never a full log, and cite `path:line`.
+- Keep secrets, tokens and paths from a person's machine out of every file.
+
+== registration registration:rig-crew-tester:claude
+harness: claude
+role: tester
+scope: global
+root: /home/u/.claude
+
+== merge /home/u/.claude/settings.json
+set extraKnownMarketplaces.rig-crew-tester {"source":{"source":"directory","path":"/home/u/.rig-crew/claude/tester"}}

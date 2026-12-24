@@ -1,0 +1,109 @@
+harness: claude
+role: product-owner
+scope: global
+root: /home/u/.rig-crew/claude
+
+== file /home/u/.rig-crew/claude/product-owner/.claude-plugin/marketplace.json
+{"name":"rig-crew-product-owner","owner":{"name":"rig-crew"},"plugins":[{"name":"product-owner","source":"./plugins/product-owner","description":"Defines the outcome, acceptance criteria and business decisions for one shared item."}]}
+
+== file /home/u/.rig-crew/claude/product-owner/plugins/product-owner/.claude-plugin/plugin.json
+{"name":"product-owner","version":"0.0.1","description":"Defines the outcome, acceptance criteria and business decisions for one shared item."}
+
+== file /home/u/.rig-crew/claude/product-owner/plugins/product-owner/hooks/hooks.json
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"cat \"${CLAUDE_PLUGIN_ROOT}/steering.md\""}]}]}}
+
+== file /home/u/.rig-crew/claude/product-owner/plugins/product-owner/skills/discover/SKILL.md
+---
+name: discover
+description: "Use to frame the problem behind an item: who it is for, what they need and where the need came from."
+---
+# Discover the problem
+
+Fill `problem`, `source` and `audience` on one item.
+
+## Steps
+
+1. Run `rig task show <task> --json`. Read what is already set. Never
+   overwrite a field the user has not asked you to change.
+2. Ask who it is for and what they need. Do not guess: one question at a
+   time, and wait for the answer.
+3. Offer prompts when the user is stuck.
+   Brainstorming:
+   - What is the smallest group that feels this most?
+   - What do they do today instead, and what does that cost them?
+   - What would they stop doing if this were solved?
+
+   Interview, to put to a real person:
+   - Tell me about the last time this came up.
+   - What did you try? What went wrong?
+   - What would you have wanted to happen instead?
+   - Who else is affected?
+4. Draft the three fields and show them to the user:
+   - `problem`: the problem or need, in the user's words, without a solution.
+   - `source`: where the need came from: a link, a person or an issue key.
+   - `audience`: who it is for.
+5. After the user agrees, write them:
+
+   ```
+   rig task set <task> --field problem='<text>' --field source='<text>' --field audience='<text>' --actor product-owner
+   ```
+6. Read `needs` from the item. If it is `tech` or `both`, say that the tech
+   lead enriches the item next, and leave the technical fields alone.
+
+This skill sets only `problem`, `source` and `audience`. It does not change
+the item's state.
+
+== file /home/u/.rig-crew/claude/product-owner/plugins/product-owner/skills/requirements/SKILL.md
+---
+name: requirements
+description: Use to set an item's scope, non-goals and testable acceptance criteria.
+---
+# Write the requirements
+
+Fill `scope`, `non-goals` and `acceptance` on one item.
+
+## Steps
+
+1. Run `rig task show <task> --json`. Read `problem`, `audience` and anything
+   already set. If `problem` is empty, suggest the `discover` skill first, but
+   carry on if the user wants to.
+2. Draft `scope`: what is in. Draft `non-goals`: what is out, including the
+   nearby things someone might expect.
+3. Draft `acceptance`: one criterion per statement. Each must be something an
+   outsider can check without asking the author: it names an observable
+   result, and a reader can say yes or no.
+4. Test each criterion. If it is vague ("fast", "easy", "works well"), rewrite
+   it into a checkable statement and show both versions.
+   - Not checkable: "Search is fast."
+   - Checkable: "A search over 10,000 items returns in under one second."
+5. Show the three fields. After the user agrees, write them:
+
+   ```
+   rig task set <task> --field scope='<text>' --field non-goals='<text>' --field acceptance='["<criterion>","<criterion>"]' --actor product-owner
+   ```
+   Pass `acceptance` as one JSON array of strings, one per criterion. A plain
+   value is one criterion (before rig 1.3, it is cut at each comma).
+6. Read `needs` from the item. If it is `tech` or `both`, say that the tech
+   lead enriches the item next, and leave the technical fields alone.
+
+This skill sets only `scope`, `non-goals` and `acceptance`. It does not change
+the item's state.
+
+== file /home/u/.rig-crew/claude/product-owner/plugins/product-owner/steering.md
+# Product Owner: team handoff
+
+- Work on the existing Rig item by slug. On a fresh session read `rig task show <item> --json`, `rig finding list <item> --status open` and `rig note list <item> --kind decision`. The item, not this conversation, is the handoff.
+- For a new item, ask the human to create it with `rig task new` in the team-handoff workflow. In `product_brief`, use `discover` and `requirements`. Also record an observable outcome. Keep business intent, rules, scope and acceptance examples separate from implementation. Use `--actor product-owner` for every write.
+- With the Product Owner's approval, move the item to `technical_design`. Do not change technical fields or mark the item ready.
+- In `product_decision`, show each open `PRODUCT-DECISION`, options and their impact. Ask the human Product Owner to choose. Never infer approval or defer a blocker past the handoff.
+- After approval, update only affected Product fields (including acceptance) and append the approved decision and rationale to `product-decision-summary`; then record the finding ID, choice and rationale with `rig note add <item> --kind decision --text '<finding ID, choice and why>' --actor product-owner`. Only after both writes succeed, close that finding with `rig finding set <item> <finding-id> --status fixed --actor product-owner`. Once all blockers are resolved, move back to `technical_design`.
+- Re-read before writing. If an owned field changed while you were drafting, show the conflict and ask; never overwrite it silently. Do not start implementation, create children, push to a tracker, or modify code.
+
+== registration registration:rig-crew-product-owner:claude
+harness: claude
+role: product-owner
+scope: global
+root: /home/u/.claude
+
+== merge /home/u/.claude/settings.json
+set extraKnownMarketplaces.rig-crew-product-owner {"source":{"source":"directory","path":"/home/u/.rig-crew/claude/product-owner"}}

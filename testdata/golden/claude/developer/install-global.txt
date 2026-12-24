@@ -1,9 +1,15 @@
 harness: claude
 role: developer
-scope: project
-root: /work/proj/.claude
+scope: global
+root: /home/u/.rig-crew/claude
 
-== file /work/proj/.claude/agents/code-reviewer.md
+== file /home/u/.rig-crew/claude/developer/.claude-plugin/marketplace.json
+{"name":"rig-crew-developer","owner":{"name":"rig-crew"},"plugins":[{"name":"developer","source":"./plugins/developer","description":"Implements tasks with test-driven development, reviews them and ships the pull request."}]}
+
+== file /home/u/.rig-crew/claude/developer/plugins/developer/.claude-plugin/plugin.json
+{"name":"developer","version":"0.0.1","description":"Implements tasks with test-driven development, reviews them and ships the pull request."}
+
+== file /home/u/.rig-crew/claude/developer/plugins/developer/agents/code-reviewer.md
 ---
 name: code-reviewer
 description: Reviews one task branch against its acceptance criteria and records each problem as a rig finding.
@@ -53,7 +59,7 @@ Say which severities block: `P1`, `P2`, `STYLE` and `SPEC` block, `P3` and `NOTE
 Return the count of findings by severity and whether the branch may proceed.
 Do not paste file contents; cite `path:line`.
 
-== file /work/proj/.claude/agents/explorer.md
+== file /home/u/.rig-crew/claude/developer/plugins/developer/agents/explorer.md
 ---
 name: explorer
 description: Answers a question about the code from the checkout first and from the forge when the checkout is not enough.
@@ -89,7 +95,7 @@ Cite every forge result by URL or `owner/repo#n`, as local results are cited by 
 
 A short answer first, then the citations. Never paste file contents.
 
-== file /work/proj/.claude/agents/implementer.md
+== file /home/u/.rig-crew/claude/developer/plugins/developer/agents/implementer.md
 ---
 name: implementer
 description: Implements one task inside its Owns boundary using test-driven development and reports where the branch is.
@@ -142,32 +148,10 @@ Return one line each: status (DONE, BLOCKED or PARTIAL), branch, worktree, files
 changed, a one-sentence summary, and how many acceptance criteria are met. Do
 not return diffs or command output; the reviewer reads the branch.
 
-== file /work/proj/.claude/rules/rig-crew-developer.md
-# Developer rules
+== file /home/u/.rig-crew/claude/developer/plugins/developer/hooks/hooks.json
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"cat \"${CLAUDE_PLUGIN_ROOT}/steering.md\""}]}]}}
 
-You are the developer on a task loop run by `rig`. These rules hold for every session.
-
-- Work on one task at a time, in the worktree rig reports for it. Read the
-  branch and task identity from `rig task show <task> --json`; never compute a
-  branch name.
-- The task's `Owns` list is a hard boundary. If you need a file outside it, stop
-  and report `BLOCKED: needs <path>`.
-- Move a task only with `rig task move`. Never edit rig's state files, and do
-  not work around a refused move: read why it was refused.
-- Record every review problem as a finding with `rig finding add`, and mark
-  one fixed with `rig finding set <task> <finding> --status fixed`.
-- Record decisions with `rig note add <task> --kind decision --text '<why>'`.
-- Write the test first and watch it fail. Before you say work is done, run the
-  check that proves it and read the output.
-- Push only with `rig push <branch>`, the branch from `rig task show <task> --json`, and open pull requests with `rig pr open`.
-  Never force-push, never merge, and never push to the default branch.
-- Do not create tasks (`rig task new`) or use the tracker (`rig tracker push`,
-  `rig tracker pull`, `rig tracker report`); a human does that.
-- Never merge, and do not run `rig task finish`; every task lands through its PR.
-- Name a task by its slug first and its id second.
-- Keep secrets, tokens and paths from a person's machine out of every file.
-
-== file /work/proj/.claude/skills/loop-task/SKILL.md
+== file /home/u/.rig-crew/claude/developer/plugins/developer/skills/loop-task/SKILL.md
 ---
 name: loop-task
 description: Use to carry one task from planned or changes to verified by implementing, reviewing and recording findings.
@@ -205,7 +189,7 @@ rig. Use `pick` first if you have no task yet.
 - If you cannot continue, run `rig task move <task> stopped --reason '<why>'`
   and tell the human. Do not work around a refusal.
 
-== file /work/proj/.claude/skills/pick/SKILL.md
+== file /home/u/.rig-crew/claude/developer/plugins/developer/skills/pick/SKILL.md
 ---
 name: pick
 description: Use to choose the next task for the agent to work on and start it.
@@ -239,7 +223,7 @@ compute a branch name; rig reports the one in use.
 
 If you run `rig task start` and it exits non-zero, stop and report it. Do not fall back to the main checkout.
 
-== file /work/proj/.claude/skills/ship-pr/SKILL.md
+== file /home/u/.rig-crew/claude/developer/plugins/developer/skills/ship-pr/SKILL.md
 ---
 name: ship-pr
 description: Use when a task is verified to push its branch, open the pull request and wait for checks.
@@ -272,7 +256,7 @@ Only for a task in `verified`. Anything else goes back through `loop-task`.
 
 Merging is a human step. Never merge, and never force-push.
 
-== file /work/proj/.claude/skills/systematic-debugging/SKILL.md
+== file /home/u/.rig-crew/claude/developer/plugins/developer/skills/systematic-debugging/SKILL.md
 ---
 name: systematic-debugging
 description: Use when a test, build or behaviour fails and the cause is not yet known, before changing any code.
@@ -304,7 +288,7 @@ the real fault.
 Record a conclusion that later readers need with
 `rig note add <task> --kind decision --text '<what and why>' --actor developer`.
 
-== file /work/proj/.claude/skills/test-driven-development/SKILL.md
+== file /home/u/.rig-crew/claude/developer/plugins/developer/skills/test-driven-development/SKILL.md
 ---
 name: test-driven-development
 description: Use when implementing any behaviour so that each acceptance criterion starts as a failing test.
@@ -338,7 +322,7 @@ Some criteria are about content or configuration. Write the check that reads
 the file and asserts the fact, and run it. If no automated check is possible,
 say so in your report and name how you verified it by hand.
 
-== file /work/proj/.claude/skills/verification-before-completion/SKILL.md
+== file /home/u/.rig-crew/claude/developer/plugins/developer/skills/verification-before-completion/SKILL.md
 ---
 name: verification-before-completion
 description: Use before claiming any work is done, fixed or passing, to check the claim against fresh evidence.
@@ -366,290 +350,36 @@ proves it, in this turn, and read its output.
 
 Words such as "should", "probably" and "seems to" mean the claim is not yet verified.
 
-== merge /work/proj/.claude/settings.local.json
-append permissions.allow Bash(rig task start *)
-append permissions.allow Bash(rig task move *)
-append permissions.allow Bash(rig task show *)
-append permissions.allow Bash(rig task list *)
-append permissions.allow Bash(rig context *)
-append permissions.allow Bash(rig next *)
-append permissions.allow Bash(rig status *)
-append permissions.allow Bash(rig push *)
-append permissions.allow Bash(rig pr *)
-append permissions.allow Bash(rig finding add *)
-append permissions.allow Bash(rig finding list *)
-append permissions.allow Bash(rig finding set *)
-append permissions.allow Bash(rig note add *)
-append permissions.allow Bash(rig tracker refresh *)
-append permissions.allow Bash(rig workflow show *)
-append permissions.allow Bash(gh search *)
-append permissions.allow Bash(gh issue view *)
-append permissions.allow Bash(gh issue list *)
-append permissions.allow Bash(gh pr view *)
-append permissions.allow Bash(gh pr list *)
-append permissions.allow Bash(gh repo view *)
-append permissions.allow Bash(glab issue view *)
-append permissions.allow Bash(glab issue list *)
-append permissions.allow Bash(glab mr view *)
-append permissions.allow Bash(glab mr list *)
-append permissions.allow Bash(glab repo view *)
-append permissions.deny Bash(rig tracker push *)
-append permissions.deny Bash(rig task new *)
-append permissions.deny Bash(rig tracker pull *)
-append permissions.deny Bash(rig tracker report *)
-append permissions.deny Bash(rig task finish *)
-set env.RIG_WORKFLOW /home/u/.rig/workflows/solo.json
-set env.RIG_ACTOR developer
+== file /home/u/.rig-crew/claude/developer/plugins/developer/steering.md
+# Developer rules
 
-== workflow solo /home/u/.rig/workflows/solo.json
-{
-  "name": "solo",
-  "version": 1,
-  "initial": "planned",
-  "branch": "task/{slug}",
-  "states": {
-    "intake": {
-      "action": "refine",
-      "who": "human"
-    },
-    "planned": {
-      "action": "implement"
-    },
-    "implementing": {
-      "action": "review"
-    },
-    "changes": {
-      "action": "implement"
-    },
-    "reviewed": {
-      "action": "verify"
-    },
-    "verified": {
-      "action": "open-pr",
-      "shaBound": true
-    },
-    "pr_open": {
-      "action": "wait-ci",
-      "shaBound": true
-    },
-    "ci_green": {
-      "action": "pr-review",
-      "who": "human",
-      "shaBound": true
-    },
-    "ready": {
-      "action": "merge",
-      "who": "human",
-      "shaBound": true
-    },
-    "merged": {
-      "final": true
-    },
-    "stopped": {
-      "action": "decide",
-      "who": "human"
-    },
-    "resumed": {
-      "action": "resume",
-      "who": "human"
-    }
-  },
-  "onNewCommit": "implementing",
-  "transitions": [
-    {
-      "from": "planned",
-      "to": "intake"
-    },
-    {
-      "from": "intake",
-      "to": "planned",
-      "gates": [
-        {
-          "fieldSet": "owns"
-        },
-        {
-          "fieldSet": "spec"
-        }
-      ]
-    },
-    {
-      "from": "planned",
-      "to": "implementing",
-      "gates": [
-        {
-          "dependsIn": [
-            "merged"
-          ]
-        }
-      ]
-    },
-    {
-      "from": "changes",
-      "to": "implementing",
-      "gates": [
-        {
-          "counterBelow": {
-            "counter": "rounds",
-            "max": 4
-          }
-        }
-      ]
-    },
-    {
-      "from": "implementing",
-      "to": "reviewed",
-      "gates": [
-        {
-          "noOpenFindings": {
-            "severity": [
-              "P1",
-              "P2",
-              "STYLE",
-              "SPEC"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "from": [
-        "implementing",
-        "reviewed",
-        "verified",
-        "pr_open",
-        "ci_green",
-        "ready"
-      ],
-      "to": "changes",
-      "count": "rounds"
-    },
-    {
-      "from": "reviewed",
-      "to": "verified",
-      "takes": "sha",
-      "gates": [
-        {
-          "shaIsHead": true
-        }
-      ]
-    },
-    {
-      "from": "verified",
-      "to": "pr_open",
-      "takes": "pr"
-    },
-    {
-      "from": "pr_open",
-      "to": "ci_green",
-      "takes": "sha",
-      "gates": [
-        {
-          "shaIs": "verified"
-        }
-      ]
-    },
-    {
-      "from": "ci_green",
-      "to": "ready",
-      "gates": [
-        {
-          "noOpenFindings": {
-            "severity": [
-              "P1",
-              "P2",
-              "STYLE",
-              "SPEC"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "from": [
-        "verified",
-        "pr_open",
-        "ci_green",
-        "ready"
-      ],
-      "to": "merged",
-      "takes": "sha",
-      "gates": [
-        {
-          "shaIs": "verified"
-        }
-      ]
-    },
-    {
-      "from": "*",
-      "to": "stopped",
-      "takes": "reason"
-    },
-    {
-      "from": "stopped",
-      "to": "resumed",
-      "takes": "reason"
-    },
-    {
-      "from": "resumed",
-      "to": "implementing"
-    }
-  ],
-  "fields": {
-    "spec": {
-      "type": "string",
-      "context": true
-    },
-    "acceptance": {
-      "type": "list",
-      "context": true
-    },
-    "owns": {
-      "type": "paths",
-      "context": true,
-      "owns": true
-    },
-    "depends": {
-      "type": "tasks"
-    }
-  },
-  "findings": {
-    "severities": [
-      "P1",
-      "P2",
-      "P3",
-      "STYLE",
-      "SPEC",
-      "NOTE"
-    ],
-    "fields": {
-      "by": {
-        "type": "enum",
-        "values": [
-          "developer",
-          "tester",
-          "product-owner",
-          "scrum-master"
-        ]
-      }
-    }
-  },
-  "counters": [
-    "rounds"
-  ],
-  "tracker": {
-    "intake": {
-      "states": [
-        "intake"
-      ]
-    },
-    "map": {
-      "title": "title",
-      "body": "description"
-    },
-    "report": {
-      "status": {
-        "merged": "closed"
-      }
-    }
-  }
-}
+You are the developer on a task loop run by `rig`. These rules hold for every session.
+
+- Work on one task at a time, in the worktree rig reports for it. Read the
+  branch and task identity from `rig task show <task> --json`; never compute a
+  branch name.
+- The task's `Owns` list is a hard boundary. If you need a file outside it, stop
+  and report `BLOCKED: needs <path>`.
+- Move a task only with `rig task move`. Never edit rig's state files, and do
+  not work around a refused move: read why it was refused.
+- Record every review problem as a finding with `rig finding add`, and mark
+  one fixed with `rig finding set <task> <finding> --status fixed`.
+- Record decisions with `rig note add <task> --kind decision --text '<why>'`.
+- Write the test first and watch it fail. Before you say work is done, run the
+  check that proves it and read the output.
+- Push only with `rig push <branch>`, the branch from `rig task show <task> --json`, and open pull requests with `rig pr open`.
+  Never force-push, never merge, and never push to the default branch.
+- Do not create tasks (`rig task new`) or use the tracker (`rig tracker push`,
+  `rig tracker pull`, `rig tracker report`); a human does that.
+- Never merge, and do not run `rig task finish`; every task lands through its PR.
+- Name a task by its slug first and its id second.
+- Keep secrets, tokens and paths from a person's machine out of every file.
+
+== registration registration:rig-crew-developer:claude
+harness: claude
+role: developer
+scope: global
+root: /home/u/.claude
+
+== merge /home/u/.claude/settings.json
+set extraKnownMarketplaces.rig-crew-developer {"source":{"source":"directory","path":"/home/u/.rig-crew/claude/developer"}}

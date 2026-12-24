@@ -1,0 +1,9 @@
+harness: claude
+role: 
+scope: project
+root: /home/u/.rig-crew/claude
+
+== file /home/u/.rig-crew/claude/sessions/golden.json
+{"extraKnownMarketplaces":{"rig-crew-developer":{"source":{"source":"directory","path":"/home/u/.rig-crew/claude/developer"}}},"enabledPlugins":{"developer@rig-crew-developer":true},"permissions":{"allow":["Bash(rig context *)","Bash(rig finding add *)","Bash(rig finding list *)","Bash(rig finding set *)","Bash(rig next *)","Bash(rig note add *)","Bash(rig pr *)","Bash(rig push *)","Bash(rig status *)","Bash(rig task list *)","Bash(rig task move *)","Bash(rig task show *)","Bash(rig task start *)","Bash(rig tracker refresh *)","Bash(rig workflow show *)","Bash(gh issue list *)","Bash(gh issue view *)","Bash(gh pr list *)","Bash(gh pr view *)","Bash(gh repo view *)","Bash(gh search *)","Bash(glab issue list *)","Bash(glab issue view *)","Bash(glab mr list *)","Bash(glab mr view *)","Bash(glab repo view *)"],"deny":["Bash(rig task finish *)","Bash(rig task new *)","Bash(rig tracker pull *)","Bash(rig tracker push *)","Bash(rig tracker report *)"]},"env":{"RIG_ACTOR":"developer","RIG_WORKFLOW":"/home/u/.rig/workflows/solo.json"}}
+
+== workflow solo /home/u/.rig/workflows/solo.json
