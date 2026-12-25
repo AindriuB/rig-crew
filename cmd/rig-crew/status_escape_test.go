@@ -158,16 +158,33 @@ func TestStatus_EscapesHarnessAndUnknownPackNames(t *testing.T) {
 	noForgery(t, out, harness, pack)
 }
 
-func TestRun_DryRunEscapesPathsAndOffersNoCommand(t *testing.T) {
+func TestRun_DryRunNamesTheWholeCommandEscaped(t *testing.T) {
 	e := newEnv(t)
 	e.home = oddProject(t)
 	e.pack(t, "one", spec{})
 	e.ok(t, "profile", "new", "flow", "--packs", "one", "--workflow", "solo")
-	code, out, errs := e.runIn(e.proj, "", "run", "--profile", "flow", "--dry-run", "--", "x")
-	if code != 0 || !strings.Contains(out, "would run: (no command: the argument ") {
+	args := []string{"line one\nline two", "a\tb\x1b\u0085", "\u2028\u2029\u202e\u2066\xff"}
+	code, out, errs := e.runIn(e.proj, "", append([]string{"run", "--profile", "flow", "--dry-run", "--", "claude", "-p"}, args...)...)
+	if code != 0 {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errs)
 	}
 	rawFree(t, out, e.home)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	for _, line := range lines {
+		if !canShow(line) {
+			t.Fatalf("raw character in %q", line)
+		}
+	}
+	// The session file is named first, escaped as SessionArgs must show it.
+	session := strings.TrimPrefix(lines[0], "would write ")
+	want := " -p"
+	for _, a := range args {
+		want += " " + strconv.Quote(a)
+	}
+	got := lines[len(lines)-1]
+	if !strings.HasPrefix(got, "would run: claude --settings "+session+" ") || !strings.HasSuffix(got, want) {
+		t.Fatalf("out=%q", out)
+	}
 }
 
 func TestRun_ClearingFailureEscapesTheError(t *testing.T) {
@@ -183,7 +200,7 @@ func TestRun_ClearingFailureEscapesTheError(t *testing.T) {
 	rawFree(t, errs, e.home)
 }
 
-func TestUninstall_EscapesRoleAndCatalogErrors(t *testing.T) {
+func TestListAndInstall_EscapeRoleAndCatalogErrors(t *testing.T) {
 	e := newEnv(t)
 	dir := oddProject(t)
 	// The overlay is a file, so loading it fails with its path.

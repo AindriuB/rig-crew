@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/AindriuB/rig-crew/internal/install"
@@ -125,7 +126,8 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 }
 
 // printDryRun names what run would write and start. The session name is an
-// example, because each run makes its own.
+// example, because each run makes its own. The command is always named whole:
+// an argument that cannot be shown is escaped, so that line is not for pasting.
 func printDryRun(w io.Writer, p plan.Plan, argv []string) {
 	for _, f := range p.Files {
 		fmt.Fprintf(w, "would write %s\n", showText(f.Path))
@@ -135,13 +137,13 @@ func printDryRun(w io.Writer, p plan.Plan, argv []string) {
 	}
 	quoted := make([]string, len(argv))
 	for i, a := range argv {
-		quoted[i] = quoteArg(a)
+		if canShow(a) {
+			quoted[i] = quoteArg(a)
+		} else {
+			quoted[i] = strconv.Quote(a)
+		}
 	}
-	culprit := ""
-	if i := slices.IndexFunc(argv, func(a string) bool { return !canShow(a) }); i >= 0 {
-		culprit = argv[i]
-	}
-	fmt.Fprintf(w, "would run: %s\n", showCommand(strings.Join(quoted, " "), "argument", culprit))
+	fmt.Fprintf(w, "would run: %s\n", strings.Join(quoted, " "))
 }
 
 // runChild runs cmd to its end and gives the exit code run should have.
