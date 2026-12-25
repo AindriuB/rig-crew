@@ -318,3 +318,24 @@ func TestApply_OwnDirAddedByAnUpdate(t *testing.T) {
 		t.Fatal("the owner's file changed")
 	}
 }
+
+// The first record read says the folder is ours; the snapshot's record no longer does.
+func TestApply_OwnDirRecordRemovedBeforeTheSnapshot(t *testing.T) {
+	e := newEnv(t)
+	p := e.owned(map[string]string{"skills/a/SKILL.md": "A"}, "skills/a")
+	e.applyTwice(p)
+	var want map[string]string
+	_, err := Apply(context.Background(), p, Options{afterManifestRead: func() {
+		if _, err := Remove(context.Background(), e.home, p.StateDir, "pack-a", Options{}); err != nil {
+			t.Fatal(err)
+		}
+		e.write(e.p("skills/a/SKILL.md"), "A")
+		want = e.treeAll()
+	}})
+	if got := conflictPaths(t, err); !reflect.DeepEqual(got, []string{e.p("skills/a")}) {
+		t.Fatalf("conflicts %v", got)
+	}
+	if !reflect.DeepEqual(want, e.treeAll()) {
+		t.Fatal("the disk changed")
+	}
+}
