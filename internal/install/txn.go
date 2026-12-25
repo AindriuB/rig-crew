@@ -16,6 +16,7 @@ import (
 type fstate struct {
 	exists bool
 	data   []byte
+	dir    bool // folder targets only: a real folder, and ours by the record
 }
 
 type snapshot map[string]fstate
@@ -25,6 +26,8 @@ type snapshot map[string]fstate
 type target struct {
 	path, base string
 	skipBase   bool
+	dir        bool // a folder: only its presence and kind are read
+	ours       bool // folder targets only: the owner's record has a file under it
 }
 
 type op struct {
@@ -64,9 +67,61 @@ func checkLinks(base, path string, skipBase bool) error {
 	return nil
 }
 
+// isUnder reports whether p is strictly inside one of dirs.
+func isUnder(dirs []string, p string) bool {
+	return slices.ContainsFunc(dirs, func(d string) bool { return strings.HasPrefix(p, d+string(filepath.Separator)) })
+}
+
+// readDirs records the folder targets, parents first, and returns those that
+// are there and will be refused. The caller reads no file below one.
+func readDirs(s snapshot, ts []target) ([]string, error) {
+	dirs := slices.DeleteFunc(slices.Clone(ts), func(t target) bool { return !t.dir })
+	slices.SortFunc(dirs, func(a, b target) int { return strings.Compare(a.path, b.path) })
+	// opaque are the files and links: not even a folder below one is looked at.
+	var blocked, opaque []string
+	for _, t := range dirs {
+		if isUnder(opaque, t.path) {
+			s[t.path] = fstate{}
+			continue
+		}
+		if err := checkLinks(t.base, filepath.Dir(t.path), t.skipBase); err != nil {
+			return nil, err
+		}
+		fi, err := os.Lstat(t.path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			s[t.path] = fstate{}
+		case err != nil:
+			return nil, fmt.Errorf("checking %s: %w", t.path, err)
+		default:
+			real := fi.IsDir() && fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0
+			s[t.path] = fstate{exists: true, dir: real && t.ours}
+			if !real {
+				opaque = append(opaque, t.path)
+			}
+			if !real || !t.ours {
+				blocked = append(blocked, t.path)
+			}
+		}
+	}
+	return blocked, nil
+}
+
 func readSnap(ts []target) (snapshot, error) {
 	s := snapshot{}
+	blocked, err := readDirs(s, ts)
+	if err != nil {
+		return nil, err
+	}
 	for _, t := range ts {
+		if t.dir {
+			continue
+		}
+		if isUnder(blocked, t.path) {
+			// The folder is refused; reading through it would only fail first.
+			s[t.path] = fstate{}
+			continue
+		}
 		if err := checkLinks(t.base, t.path, t.skipBase); err != nil {
 			return nil, err
 		}
@@ -87,7 +142,7 @@ func diffSnap(a, b snapshot) []Conflict {
 	var out []Conflict
 	for p, x := range a {
 		y := b[p]
-		if x.exists != y.exists || !bytes.Equal(x.data, y.data) {
+		if x.exists != y.exists || x.dir != y.dir || !bytes.Equal(x.data, y.data) {
 			out = append(out, Conflict{Path: p, Reason: "changed while installing"})
 		}
 	}

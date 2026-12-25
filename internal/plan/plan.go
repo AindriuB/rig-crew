@@ -26,6 +26,9 @@ type Plan struct {
 	Scope    Scope
 	Root     string // absolute harness directory in the scope
 	Files    []File
+	// OwnDirs are absolute folders under Root that only this owner may have
+	// made: one already there, with no file in the owner's record, is refused.
+	OwnDirs  []string
 	Merges   []JSONMerge
 	Workflow *WorkflowFile
 	Exports  []EnvVar
