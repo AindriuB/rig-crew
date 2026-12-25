@@ -145,7 +145,7 @@ func TestApply_WorkflowOnlyUserUpdates(t *testing.T) {
 	for _, kind := range []string{"global", "project", "session", "role"} {
 		e := newEnv(t)
 		e.apply(e.user(kind, "mine", wfOld))
-		r := e.apply(e.user(kind, "mine", wfNew))
+		r := e.applyTwice(e.user(kind, "mine", wfNew))
 		if kinds(r)[e.wfFile()] != KindUpdate || e.read(e.wfFile()) != wfNew {
 			t.Fatalf("%s: %+v", kind, r)
 		}
@@ -162,7 +162,7 @@ func TestApply_WorkflowDeadReferenceIgnored(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.apply(e.user("global", "", wfNew))
+	e.applyTwice(e.user("global", "", wfNew))
 	if got := e.read(e.wfFile()); got != wfNew {
 		t.Fatalf("workflow %s", got)
 	}
@@ -178,5 +178,61 @@ func TestApply_WorkflowUnreadableRecordCounts(t *testing.T) {
 	want.Harness = "" // the record that names it cannot be read
 	if got := inUse(t, err).Users; !reflect.DeepEqual(got, []WorkflowUser{want}) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// A harness other than the default is named in the owner: activation:<level>:<harness>.
+func TestApply_WorkflowOtherHarnessOwnerCounts(t *testing.T) {
+	for _, kind := range []string{"global", "project"} {
+		e := newEnv(t)
+		p := e.user(kind, "p1", wfOld)
+		p.Owner += ":codex"
+		p.Harness, p.Activation.Harness = "codex", "codex"
+		p.Root = filepath.Join(filepath.Dir(p.Root), ".agents")
+		e.apply(p)
+		e.apply(e.user("session", "s1", wfOld))
+		want := e.userOf(kind, "p1")
+		want.Owner, want.Harness, want.Root = p.Owner, "codex", p.Root
+		_, err := Apply(context.Background(), e.user("session", "s1", wfNew), Options{})
+		if got := inUse(t, err).Users; !reflect.DeepEqual(got, []WorkflowUser{want}) {
+			t.Fatalf("%s: %+v, want %+v", kind, got, want)
+		}
+	}
+}
+
+// An activation owner of no known form never frees the file, and is not an old
+// role: it blocks an old install --role plan too.
+func TestApply_WorkflowUnknownActivationCounts(t *testing.T) {
+	for _, owner := range []string{"activation:", "activation:user", "activation:global:", "activation:global:codex:x"} {
+		for _, mine := range []string{"session", "role"} {
+			e := newEnv(t)
+			e.apply(e.user("global", "", wfOld))
+			e.apply(e.user(mine, "mine", wfOld))
+			wmp := manifestPath(filepath.Dir(e.wfFile()))
+			e.write(wmp, strings.Replace(e.read(wmp), `"activation:global"`, `"`+owner+`"`, 1))
+			_, err := Apply(context.Background(), e.user(mine, "mine", wfNew), Options{})
+			want := []WorkflowUser{{Owner: owner, Level: "unknown", Root: e.root}}
+			if got := inUse(t, err).Users; !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s against %q: %+v", mine, owner, got)
+			}
+		}
+	}
+}
+
+// A record that comes back between the plan and the lock is seen by the re-read.
+func TestApply_WorkflowRecordRestoredUnderLock(t *testing.T) {
+	e := newEnv(t)
+	e.apply(e.user("project", "p1", wfOld))
+	e.apply(e.user("global", "", wfOld))
+	record := filepath.Join(e.home, "p1", ".rig-crew", "manifest.json")
+	data := e.read(record)
+	if err := os.RemoveAll(filepath.Join(e.home, "p1")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Apply(context.Background(), e.user("global", "", wfNew),
+		Options{beforeRecheck: func() { e.write(record, data) }})
+	var c *ConflictError
+	if !errors.As(err, &c) || e.read(e.wfFile()) != wfOld {
+		t.Fatalf("want a conflict and the old file, got %v", err)
 	}
 }

@@ -190,3 +190,12 @@ func TestRun_WorkflowInUseStartsNothing(t *testing.T) {
 		t.Fatalf("a session record was left: %+v", got)
 	}
 }
+
+// An owner of no known form is not offered the old role's uninstall command.
+func TestShowInUse_UnknownActivationIsNotARole(t *testing.T) {
+	got := errText(&install.WorkflowInUseError{Path: "/w/solo.json", Users: []install.WorkflowUser{
+		{Owner: "activation:user", Level: install.LevelUnknown, Root: "/r"}}})
+	if !strings.Contains(got, "activation:user") || strings.Contains(got, "uninstall") {
+		t.Fatalf("%q", got)
+	}
+}

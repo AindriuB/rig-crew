@@ -116,6 +116,9 @@ func showInUse(e *install.WorkflowInUseError) string {
 			name := strings.TrimPrefix(u.Owner, "session:")
 			fmt.Fprintf(&b, "active in session %s; once that session has ended, run: %s",
 				showName(name), showCommand(offCommand(u.Level, name, u.Harness), "session name or harness", name))
+		case install.LevelUnknown:
+			fmt.Fprintf(&b, "held by %s in %s, an activation this rig-crew does not know, so it has no command to free it",
+				showName(u.Owner), showText(u.Root))
 		default:
 			fmt.Fprintf(&b, "role %s is installed in %s; remove it with rig-crew uninstall --role %s, with its --harness and --global or --project",
 				showName(u.Owner), showText(u.Root), showCommand(quoteArg(u.Owner), "role name", u.Owner))

@@ -6,6 +6,10 @@ import (
 	"strings"
 )
 
+// LevelUnknown is the level of an activation owner of no known form. It has no
+// record to look up, so it always counts as in use.
+const LevelUnknown = "unknown"
+
 // WorkflowUser is one other reference to a workflow file: an activation or a
 // session, or, with no Level, an old install --role whose name is Owner.
 type WorkflowUser struct {
@@ -35,17 +39,21 @@ func (e *WorkflowInUseError) Error() string {
 	return fmt.Sprintf("workflow %q is in use by %s; nothing written", name, strings.Join(users, ", "))
 }
 
-// ownerLevel is the level of an activation or session owner, "" for a role.
+// ownerLevel is the level of an activation or session owner, "" for a role. An
+// activation is activation:<level> or activation:<level>:<harness>.
 func ownerLevel(owner string) string {
-	switch {
-	case owner == "activation:"+LevelGlobal:
-		return LevelGlobal
-	case owner == "activation:"+LevelProject:
-		return LevelProject
-	case strings.HasPrefix(owner, "session:"):
+	if strings.HasPrefix(owner, "session:") {
 		return LevelSession
 	}
-	return ""
+	rest, ok := strings.CutPrefix(owner, "activation:")
+	if !ok {
+		return ""
+	}
+	level, harness, named := strings.Cut(rest, ":")
+	if (level != LevelGlobal && level != LevelProject) || named && (harness == "" || strings.Contains(harness, ":")) {
+		return LevelUnknown
+	}
+	return level
 }
 
 // recordTarget is the manifest the owner of r would have written its record to.
@@ -80,6 +88,9 @@ func recordTargets(home, path string) []target {
 		if r.Name != filepath.Base(path) {
 			continue
 		}
+		if ownerLevel(r.Role) == LevelUnknown {
+			continue
+		}
 		t := recordTarget(home, r)
 		if _, err := readSnap([]target{t}); err == nil {
 			out = append(out, t)
@@ -96,7 +107,7 @@ func (w *wfEditor) user(home string, r wfRef) (WorkflowUser, bool) {
 	if level == LevelProject {
 		u.Project = filepath.Dir(r.Root)
 	}
-	if checkPath(r.Root) != nil {
+	if level == LevelUnknown || checkPath(r.Root) != nil {
 		return u, true
 	}
 	t := recordTarget(home, r)
