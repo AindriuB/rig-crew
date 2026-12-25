@@ -135,6 +135,48 @@ func printed(errs string) []string {
 	return out
 }
 
+// shellWords splits a printed command as a shell would, undoing quoteArg.
+func shellWords(command string) []string {
+	var out []string
+	var word strings.Builder
+	var quote rune
+	started, escaped := false, false
+	for _, r := range command {
+		switch {
+		case escaped:
+			// Only quoteArg's \' is an escape: Windows paths hold backslashes.
+			if r != '\'' {
+				word.WriteRune('\\')
+			}
+			word.WriteRune(r)
+			escaped = false
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote, started = r, true
+		case r == '\\':
+			escaped, started = true, true
+		case r == ' ':
+			if started {
+				out = append(out, word.String())
+				word.Reset()
+				started = false
+			}
+		default:
+			word.WriteRune(r)
+			started = true
+		}
+	}
+	if started {
+		out = append(out, word.String())
+	}
+	return out
+}
+
 func wantPrinted(t *testing.T, errs string, want ...string) {
 	t.Helper()
 	if got := printed(errs); !slices.Equal(got, want) {
@@ -148,7 +190,7 @@ func TestOldRole_UseRefused(t *testing.T) {
 		c.oldCodex(t, c.real)
 		for _, extra := range [][]string{nil, {"--dry-run"}, {"--json"}} {
 			errs := c.refusedBy(t, oldRoleSays, func() (int, string, string) { return c.use(c.real, extra...) })
-			wantPrinted(t, errs, "rig-crew "+codexOldSkill+" --project "+c.real)
+			wantPrinted(t, errs, "rig-crew "+codexOldSkill+" --project "+quoteArg(c.real))
 		}
 		past(t, func() (int, string, string) { return c.use("") })
 		other := realPath(t, t.TempDir())
@@ -185,7 +227,7 @@ func TestOldRole_RunRefused(t *testing.T) {
 		c.oldCodex(t, dir)
 		for _, extra := range [][]string{nil, {"--dry-run"}} {
 			errs := c.refusedBy(t, oldRoleSays, runSub(extra...), above)
-			if !strings.Contains(errs, codexOldSkill+" --project "+dir+"\n") {
+			if !strings.Contains(errs, codexOldSkill+" --project "+quoteArg(dir)+"\n") {
 				t.Fatal(errs)
 			}
 		}
@@ -216,7 +258,7 @@ func TestOldRole_InstallRoleRefused(t *testing.T) {
 	t.Run("project activation", func(t *testing.T) {
 		c := newClash(t)
 		c.activate(t, "codex", c.real)
-		command := "rig-crew use --off --project " + c.real + " --harness codex"
+		command := "rig-crew use --off --project " + quoteArg(c.real) + " --harness codex"
 		for _, extra := range [][]string{nil, {"--dry-run"}} {
 			wantPrinted(t, c.refusedBy(t, activeSays, install(c, c.real, extra...)), command)
 		}
@@ -253,7 +295,6 @@ func TestOldRole_InstallRoleRefused(t *testing.T) {
 }
 
 func TestOldRole_PrintedCommandsClearTheWay(t *testing.T) {
-	// The paths here hold nothing a shell would split.
 	clear := func(t *testing.T, c *clash, errs string, n int) {
 		t.Helper()
 		commands := printed(errs)
@@ -261,7 +302,7 @@ func TestOldRole_PrintedCommandsClearTheWay(t *testing.T) {
 			t.Fatalf("%d commands, want %d: %s", len(commands), n, errs)
 		}
 		for _, command := range commands {
-			c.ok(t, strings.Fields(command)[1:]...)
+			c.ok(t, shellWords(command)[1:]...)
 		}
 	}
 	for name, cmd := range map[string]func(*clash) (int, string, string){
@@ -309,7 +350,7 @@ func TestOldRole_LinkedProjectIsTheSame(t *testing.T) {
 			errs := c.refusedBy(t, activeSays, func() (int, string, string) {
 				return c.run("install", "--role", "product-owner", "--harness", "codex", "--workflow", "team-handoff", "--project", dir)
 			})
-			wantPrinted(t, errs, "rig-crew use --off --project "+dir+" --harness codex")
+			wantPrinted(t, errs, "rig-crew use --off --project "+quoteArg(dir)+" --harness codex")
 		}
 	})
 }
