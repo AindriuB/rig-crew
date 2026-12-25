@@ -241,3 +241,39 @@ func TestCodexRenderPack_ReportsUnlistedAgents(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexRenderPack_RefusesSkillNameClash(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path, listed, folder string
+		sources              []string
+	}{
+		"entry": {
+			path: "pool/skills/rig-crew-po/SKILL.md", listed: "rig-crew-po", folder: "rig-crew-po",
+			sources: []string{`pool skill "rig-crew-po"`, "the role's entry skill"},
+		},
+		"steering": {
+			path: "packs/po/skills/rig-crew-po-notes/SKILL.md", folder: "rig-crew-po-notes",
+			sources: []string{`local skill "rig-crew-po-notes"`, `steering file "notes.md"`},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := roleContent()
+			content[tc.path] = skillDoc(tc.folder, "Mine.\n")
+			if tc.listed != "" {
+				content["packs/po/pack.json"] = strings.Replace(content["packs/po/pack.json"], `["alpha"]`, `["alpha","`+tc.listed+`"]`, 1)
+			}
+			p, err := render(t, content, "po")
+			if err == nil {
+				t.Fatal("not refused")
+			}
+			for _, want := range append(tc.sources, `pack "po"`, `"`+tc.folder+`"`) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("message %q does not name %s", err, want)
+				}
+			}
+			if len(p.Files) != 0 {
+				t.Errorf("files %v", p.Files)
+			}
+		})
+	}
+}

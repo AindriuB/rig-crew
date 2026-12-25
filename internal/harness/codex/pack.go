@@ -69,25 +69,42 @@ func (h *Harness) RenderPack(c *catalog.Catalog, req harness.PackRequest) (plan.
 	}
 
 	skills := map[string][]model.File{}
+	sources := map[string]string{}
+	// generate adds a skill made from the pack, which must not replace another.
+	generate := func(name, source string, files []model.File) error {
+		if prev, ok := sources[name]; ok {
+			return fmt.Errorf("codex: pack %q: two skills would be stored as %q: %s and %s", pack.Name, name, prev, source)
+		}
+		skills[name], sources[name] = files, source
+		return nil
+	}
 	for _, name := range append(slices.Clone(pack.Skills), c.LocalSkills(pack.Name)...) {
 		sk, err := c.Skill(name)
 		if err != nil {
 			return plan.Plan{}, err
 		}
-		skills[name] = sk.Files
+		skills[name], sources[name] = sk.Files, fmt.Sprintf("pool skill %q", name)
+		if sk.Pack != "" {
+			sources[name] = fmt.Sprintf("local skill %q of pack %q", name, sk.Pack)
+		}
 	}
 	for _, st := range pack.Steering {
 		if st.Load != "always" {
 			name := "rig-crew-" + pack.Name + "-" + strings.TrimSuffix(st.File, path.Ext(st.File))
-			skills[name] = []model.File{{Path: skillFile, Data: steeringSkill(name, st)}}
+			files := []model.File{{Path: skillFile, Data: steeringSkill(name, st)}}
+			if err := generate(name, fmt.Sprintf("steering file %q", st.File), files); err != nil {
+				return plan.Plan{}, err
+			}
 		}
 	}
 	in := installedPack{Skills: []installedSkill{}}
 	if pack.IsRole() {
 		in.Entry = "rig-crew-" + pack.Name
-		skills[in.Entry] = []model.File{
+		if err := generate(in.Entry, "the role's entry skill", []model.File{
 			{Path: skillFile, Data: entrySkill(pack, workflowMarker)},
 			{Path: openaiFile, Data: []byte(noImplicit)},
+		}); err != nil {
+			return plan.Plan{}, err
 		}
 	}
 
