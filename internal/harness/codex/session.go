@@ -134,7 +134,7 @@ func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool)
 			}
 			rank, searched := ranks[filepath.Clean(filepath.FromSlash(base))]
 			near, has := nearest[name]
-			if !searched || skills[name] && !entries[name] && (!has || rank <= near) {
+			if !searched || skills[name] && !entries[name] && has && rank == near {
 				continue
 			}
 			dir := copyDir(base, name)

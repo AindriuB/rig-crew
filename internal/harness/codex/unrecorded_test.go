@@ -3,6 +3,7 @@ package codex_test
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -129,6 +130,42 @@ func TestCodexUnrecorded_WalksAsCodexDoes(t *testing.T) {
 			t.Fatal(messages)
 		}
 	}
+	// A file where .agents would be is nothing; a link to itself, a skills folder
+	// that cannot be looked at and a mark that cannot be are said.
+	odd := realTemp(t)
+	put(t, filepath.Join(odd, ".agents"), "a file")
+	if messages := wantCopies(t, odd); messages != nil {
+		t.Fatal(messages)
+	}
+	said := func(base, path, why string) {
+		t.Helper()
+		if _, messages := unrecorded(base); len(messages) != 1 || !strings.Contains(messages[0], path) || !strings.Contains(messages[0], why) {
+			t.Fatalf("messages %q, want %s: %s", messages, path, why)
+		}
+	}
+	self := realTemp(t)
+	link(t, "self", inSkills(self, "self"))
+	said(self, inSkills(self, "self"), "the link cannot be followed")
+	large := realTemp(t)
+	put(t, inSkills(large, "l", ".rig-crew-copy"), strings.Repeat(" ", 1<<20+1))
+	said(large, inSkills(large, "l", ".rig-crew-copy"), "larger than 1 MiB")
+	if runtime.GOOS != "windows" && os.Getuid() != 0 {
+		chmod := func(path string, mode os.FileMode) {
+			t.Helper()
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+		}
+		closed := realTemp(t)
+		marked(t, inSkills(closed, "c"), "c")
+		chmod(inSkills(closed, "c"), 0o400)
+		said(closed, inSkills(closed, "c", ".rig-crew-copy"), "cannot be read")
+		chmod(inSkills(closed, "c"), 0o755)
+		chmod(filepath.Join(closed, ".agents"), 0)
+		said(closed, inSkills(closed), "cannot be read")
+	}
+
 	// A skills folder that leads to very many folders is given up on, and said so.
 	many := realTemp(t)
 	for i := range 10001 {
@@ -246,6 +283,18 @@ func TestCodexSession_DeeperSkillFiles(t *testing.T) {
 		t.Fatalf("off %q, want %q", got, want)
 	}
 
+	// A record that lists a deeper file alone lists no copy the session uses.
+	above := req.Above
+	req.Above = []harness.Active{recorded("global", home, "s/ex/SKILL.md")}
+	if got := off(t, sessionArgs(t, req)); !slices.Contains(got, inSkills(home, "s", "ex", "SKILL.md")) {
+		t.Fatalf("deeper alone: off %q", got)
+	}
+	req.Above = append(slices.Clone(above[:1]), recorded("project", repo, "s/ex/SKILL.md"))
+	if got := off(t, sessionArgs(t, req)); !slices.Contains(got, inSkills(repo, "s", "ex", "SKILL.md")) {
+		t.Fatalf("nearer deeper alone: off %q", got)
+	}
+	req.Above = above
+
 	// A recorded file that a link now takes out of its copy is not the copy's.
 	theirs := filepath.Join(realTemp(t), "theirs")
 	put(t, filepath.Join(theirs, "SKILL.md"), "mine")
@@ -327,6 +376,31 @@ func TestCodexActivation_WritesTheMark(t *testing.T) {
 		if got := stale(); !slices.Equal(got, []string{mark}) {
 			t.Fatalf("endless: stale %q", got)
 		}
+	}
+}
+
+func TestCodexSession_StaleCopiesReadOnlyWhatCanMatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no pipes or file modes here")
+	}
+	pack := capability("a", "s")
+	pack.skills["s"]["empty.md"] = ""
+	req, home, _ := onDisk(t, []model.Pack{capA}, pack)
+	req.Above = []harness.Active{recorded("global", home, "s/SKILL.md")}
+	put(t, inSkills(home, "s", "SKILL.md"), "longer than the pack's")
+	put(t, inSkills(home, "s", ".rig-crew-copy"), `{"skill":"s","files":["SKILL.md"]}`+"\n")
+	// A pipe has the size of the empty file, and opening it would hang.
+	empty := inSkills(home, "s", "empty.md")
+	if err := exec.Command("mkfifo", empty).Run(); err != nil {
+		t.Skipf("no pipes here: %v", err)
+	}
+	// Another size is enough, so the file is not opened.
+	if err := os.Chmod(inSkills(home, "s", "SKILL.md"), 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := codex.New().StaleCopies(req)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("stale %v, err %v", got, err)
 	}
 }
 

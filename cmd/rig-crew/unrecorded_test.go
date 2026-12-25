@@ -386,10 +386,6 @@ func TestUnrecorded_OwnSkillsLeftAlone(t *testing.T) {
 		_, out, errs := c.run(line...)
 		for _, f := range mine[:3] {
 			dir := filepath.Dir(f)
-			// use names a folder that stands where it would write.
-			if args[0] == "use" && args[1] != "--off" {
-				continue
-			}
 			if strings.Contains(out+errs, dir+"\n") || strings.Contains(out+errs, dir+`"`) {
 				t.Fatalf("%v mentions %s: %s%s", args, dir, out, errs)
 			}
@@ -687,7 +683,9 @@ func TestUnrecorded_Planted(t *testing.T) {
 	}
 	// A mark that lists what is not its folder's SKILL.md files.
 	odd := plant("odd", `{"skill":"odd","files":["../../../../`+filepath.Base(filepath.Dir(outside))+`/SKILL.md","`+
-		filepath.ToSlash(outside)+`","notes.md","../discover/SKILL.md","link/SKILL.md","gone/SKILL.md","SKILL.md"]}`)
+		filepath.ToSlash(outside)+`","notes.md","../discover/SKILL.md","link/SKILL.md","gone/SKILL.md",`+
+		`"notes.md/SKILL.md","folder/SKILL.md","SKILL.md"]}`)
+	writeFile(t, filepath.Join(odd, "folder", "SKILL.md", "x"), "x")
 	writeFile(t, filepath.Join(odd, "notes.md"), "n")
 	writeFile(t, filepath.Join(odd, "SKILL.md"), "s")
 	c.symlink(t, filepath.Dir(outside), filepath.Join(odd, "link"))
@@ -715,7 +713,7 @@ func TestUnrecorded_Planted(t *testing.T) {
 
 	off, errs := c.both(t, c.repo, "product-owner")
 	allOff(t, off, filepath.Join(odd, "SKILL.md"))
-	noneOff(t, off, outside, filepath.Join(odd, "notes.md"), copied(c.repo, "discover", "SKILL.md"),
+	noneOff(t, off, outside, filepath.Join(odd, "notes.md"), filepath.Join(odd, "notes.md", "SKILL.md"), filepath.Join(odd, "folder", "SKILL.md"), copied(c.repo, "discover", "SKILL.md"),
 		filepath.Join(odd, "link", "SKILL.md"), copied(c.home, "discover", "SKILL.md"), filepath.Join(huge, "SKILL.md"))
 	for _, text := range off {
 		if strings.Contains(text, "enabled=true") || strings.Contains(text, "gone") || strings.Contains(text, "..") {
@@ -931,6 +929,75 @@ func TestUnrecorded_Edges(t *testing.T) {
 		off, errs = c.both(t, home, "product-owner")
 		allOff(t, off, copied(c.home, "tech-shape", "SKILL.md"))
 		oneReport(t, errs, c.home, true)
+	})
+	t.Run("a record elsewhere does not excuse use", func(t *testing.T) {
+		// Only the level's own Codex record is left to use.
+		for _, tc := range []struct {
+			name string
+			odd  func(t *testing.T, c *codexRun)
+			dir  bool // use in the project, or globally
+		}{
+			{"another harness's", func(t *testing.T, c *codexRun) {
+				c.ok(t, "install", "product-owner")
+				c.ok(t, "use", "product-owner", "--project", c.repo)
+				c.record(t, c.repo, "claude", func(rec map[string]any) { rec["files"] = map[string]any{"../out": "x"} })
+			}, true},
+			{"another level's", func(t *testing.T, c *codexRun) {
+				c.activate(t, "product-owner", "")
+				c.record(t, c.home, "codex", badPath)
+			}, true},
+			{"another project's", func(t *testing.T, c *codexRun) {
+				other := repository(t)
+				c.activate(t, "product-owner", other)
+				c.record(t, other, "codex", badPath)
+			}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := newCodexRun(t)
+				tc.odd(t, c)
+				writeFile(t, copied(c.repo, "tech-shape", ownMark), `{"skill":"tech-shape","files":[]}`)
+				code, _, errs := c.run("use", "tech-lead", "--project", c.repo, "--harness", "codex")
+				if code != 1 || !slices.Equal(listedPaths(errs), []string{copied(c.repo, "tech-shape")}) {
+					t.Fatalf("code=%d err=%q", code, errs)
+				}
+			})
+		}
+		t.Run("a project's, using globally", func(t *testing.T) {
+			c := newCodexRun(t)
+			c.activate(t, "product-owner", c.repo)
+			c.record(t, c.repo, "codex", badPath)
+			writeFile(t, copied(c.home, "tech-shape", ownMark), `{"skill":"tech-shape","files":[]}`)
+			code, _, errs := c.run("use", "tech-lead", "--global", "--harness", "codex")
+			if code != 1 || !slices.Equal(listedPaths(errs), []string{copied(c.home, "tech-shape")}) {
+				t.Fatalf("code=%d err=%q", code, errs)
+			}
+		})
+		t.Run("its own, of another home", func(t *testing.T) {
+			c := newCodexRun(t)
+			c.activate(t, "tech-lead", c.repo)
+			other := t.TempDir()
+			c.record(t, c.repo, "codex", func(rec map[string]any) { rec["home"] = other })
+			writeFile(t, copied(c.repo, "extra", ownMark), `{"skill":"extra","files":[]}`)
+			code, _, errs := c.run("use", "tech-lead", "--project", c.repo, "--harness", "codex")
+			if code != 1 || len(listedPaths(errs)) != 0 {
+				t.Fatalf("code=%d err=%q", code, errs)
+			}
+			// Nor does run's refusal send the user to move them.
+			errs = c.stopped(t, c.repo, "product-owner", []string{"not active"})
+			if len(listedPaths(errs)) != 0 {
+				t.Fatalf("err=%q", errs)
+			}
+		})
+	})
+	t.Run("clearing a session looks for nothing", func(t *testing.T) {
+		c := newCodexRun(t)
+		c.activate(t, "tech-lead", "")
+		c.loseRecord(t, c.home)
+		(&two{env: c.env}).leftSession(t, "s1", "codex", "product-owner")
+		_, errs := c.ok(t, "use", "--off", "--session", "s1", "--harness", "codex")
+		if errs != "" {
+			t.Fatalf("err %q", errs)
+		}
 	})
 	t.Run("another manifest cannot be read", func(t *testing.T) {
 		c := newCodexRun(t)
