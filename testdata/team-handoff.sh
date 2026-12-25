@@ -4,20 +4,45 @@ set -euo pipefail
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Resolved, so that paths match the ones rig-crew records (macOS links /var).
+tmp=$(cd "$tmp" && pwd -P)
 rig_bin=$(command -v "${RIG_BIN:-rig}")
 export PATH="$(dirname "$rig_bin"):$PATH"
 delivery_workflow=${DELIVERY_WORKFLOW:-"$PWD/workflows/solo.json"}
-go build -o "$tmp/rig-crew" ./cmd/rig-crew
-export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" GIT_CONFIG_NOSYSTEM=1
+# Keep the Go caches and settings, which the scratch HOME would otherwise move.
+GOENV=$(go env GOENV) GOCACHE=$(go env GOCACHE) GOPATH=$(go env GOPATH) GOMODCACHE=$(go env GOMODCACHE)
+export GOENV GOCACHE GOPATH GOMODCACHE
+export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
 unset RIG_WORKFLOW RIG_ACTOR
-mkdir -p "$HOME"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME"
+: > "$GIT_CONFIG_GLOBAL"
+if [[ ! -d $HOME || ! -d $XDG_CONFIG_HOME || ! -f $GIT_CONFIG_GLOBAL ]]; then
+  echo 'scratch HOME, XDG_CONFIG_HOME or GIT_CONFIG_GLOBAL is missing' >&2
+  exit 1
+fi
+go build -o "$tmp/rig-crew" ./cmd/rig-crew
 git init -q "$tmp/product"
 git -C "$tmp/product" -c user.name=Replay -c user.email=replay@example.invalid commit -qm initial --allow-empty
 git -C "$tmp/product" worktree add -q -b tech "$tmp/tech"
+"$tmp/rig-crew" install product-owner tech-lead --harness codex
+test ! -e "$tmp/product/.agents"
+test ! -e "$tmp/tech/.agents"
 for pair in product:product-owner tech:tech-lead; do
-  "$tmp/rig-crew" install --role "${pair#*:}" --harness codex \
-    --workflow team-handoff --project "$tmp/${pair%:*}"
+  "$tmp/rig-crew" use "${pair#*:}" --project "$tmp/${pair%:*}" --harness codex
 done
+for pair in product:product-owner:tech-lead tech:tech-lead:product-owner; do
+  IFS=: read -r side own other <<<"$pair"
+  test -f "$tmp/$side/.agents/skills/rig-crew-$own/SKILL.md"
+  test ! -e "$tmp/$side/.agents/skills/rig-crew-$other"
+  untracked=$(git -C "$tmp/$side" status --porcelain .agents)
+  test -z "$untracked"
+done
+"$tmp/rig-crew" status --json | python3 -c '
+import json, sys
+got = sorted((p["project"], p["harness"], p["profiles"]) for p in json.load(sys.stdin)["projects"])
+want = [(sys.argv[1], "codex", ["product-owner"]), (sys.argv[2], "codex", ["tech-lead"])]
+assert got == want, got
+' "$tmp/product" "$tmp/tech"
 
 run() {
   local side=$1 actor
@@ -75,3 +100,9 @@ git -C "$tmp/product" for-each-ref > "$tmp/refs-before"
 handoff | python3 -c 'import json,sys; f=json.load(sys.stdin)["fields"]; assert f["acceptance"] == ["Show when the selected-run CSV is ready"]; assert f["approach"] == "Background CSV with a ready indicator"; assert f["task-split"] == "Generate and retrieve"; assert f["product-decision-summary"] == "Approved only with a ready indicator"'
 git -C "$tmp/product" for-each-ref > "$tmp/refs-after"
 cmp "$tmp/refs-before" "$tmp/refs-after"
+for side in product tech; do
+  "$tmp/rig-crew" use --off --project "$tmp/$side" --harness codex
+done
+skills=$(find "$tmp/product" "$tmp/tech" "$HOME" -path '*/.agents/skills/*')
+test -z "$skills"
+test ! -e "$HOME/.rig/workflows/team-handoff.json"

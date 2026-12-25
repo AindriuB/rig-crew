@@ -9,18 +9,40 @@ can be handed over, not that anyone is authorised to start work.
 
 Use two linked worktrees in one **scratch repository**. They share Rig's Git
 refs; two clones with the same remote do not share the live store.
-Install the profiles project-scoped, one per worktree:
+Install both role packs once, in your home folder:
 
 ```sh
-rig-crew install --role product-owner --harness codex --workflow team-handoff --project /path/to/product
-rig-crew install --role tech-lead --harness codex --workflow team-handoff --project /path/to/tech
+rig-crew install product-owner tech-lead --harness codex
 ```
 
-Open Codex in each worktree. Invoke `$rig-crew-product-owner` or
-`$rig-crew-tech-lead` explicitly. Each skill sets its Rig environment per
-command; it does not change the default workflow in the repository or Claude.
-If one person wears both hats, they can use both sessions. Keep roles in
-separate worktrees so the active role is unambiguous.
+Then run `use` once for each worktree, with that worktree's role. The skill
+copies are ignored by Git, so a worktree does not get them from another one:
+
+```sh
+rig-crew use product-owner --project /path/to/product --harness codex
+rig-crew use tech-lead --project /path/to/tech --harness codex
+```
+
+If you set up either worktree with the older `install --role` command, remove
+that role first, or `use` refuses:
+
+```sh
+rig-crew uninstall --role product-owner --harness codex --project /path/to/product
+rig-crew uninstall --role tech-lead --harness codex --project /path/to/tech
+```
+
+Open `codex` in each worktree. It gets the role when you name the entry skill:
+`$rig-crew-product-owner` or `$rig-crew-tech-lead`. Each skill sets its Rig
+environment per command; it does not change the default workflow in the
+repository or Claude. If one person wears both hats, they can use both
+sessions. Keep roles in separate worktrees so the active role is unambiguous.
+
+To switch the roles off when the pilot is over:
+
+```sh
+rig-crew use --off --project /path/to/product --harness codex
+rig-crew use --off --project /path/to/tech --harness codex
+```
 
 ## One support ticket
 
@@ -67,6 +89,7 @@ Neither planning role is authorised to start work. Do not treat
 
 Run `bash testdata/team-handoff.sh` from the Crew checkout with Rig 1.1.0 or
 later on PATH. Set `DELIVERY_WORKFLOW` to an absolute path to test the receiving
-side against a different workflow definition. The replay checks what the
-installer writes, what Rig enforces, and what the Claude intake can read. It
-does not run either model or test their adherence to role instructions.
+side against a different workflow definition. The replay checks what `install`,
+`use` and `use --off` leave behind, what Rig enforces, and what the Claude
+intake can read. It does not run either model or test their adherence to role
+instructions.
