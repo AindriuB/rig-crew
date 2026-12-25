@@ -28,7 +28,7 @@ func (*Harness) ActivationOwner(level string) string { return "activation:" + le
 
 // SessionDir is the folder the user's arguments choose, or cwd.
 func (*Harness) SessionDir(args []string, cwd string) (string, error) {
-	dir, _, _, err := readArgs(args, cwd)
+	dir, _, _, _, err := readArgs(args, cwd)
 	return dir, err
 }
 

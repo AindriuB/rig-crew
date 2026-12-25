@@ -21,7 +21,7 @@ func beforeAndAfterExec(opt []string) [][]string {
 
 func mustRead(t *testing.T, args []string) (string, string, []string) {
 	t.Helper()
-	dir, profile, rest, err := readArgs(args, testCwd)
+	dir, profile, rest, _, err := readArgs(args, testCwd)
 	if err != nil {
 		t.Fatalf("%q: %v", args, err)
 	}
@@ -30,7 +30,7 @@ func mustRead(t *testing.T, args []string) (string, string, []string) {
 
 func wantRefused(t *testing.T, args []string, say string) {
 	t.Helper()
-	_, _, _, err := readArgs(args, testCwd)
+	_, _, _, _, err := readArgs(args, testCwd)
 	if err == nil || !strings.Contains(err.Error(), say) {
 		t.Errorf("%q: error %v, want one saying %q", args, err, say)
 	}
@@ -64,12 +64,31 @@ func TestCodexArgs_Folder(t *testing.T) {
 		wantRefused(t, bad, "needs a folder")
 		wantRefused(t, join([]string{"exec"}, bad), "needs a folder")
 	}
-	// Removing the folder must not hand an option the next argument as its value.
-	for _, opt := range []string{"-c", "--config", "-p", "--profile"} {
-		for _, folder := range folderSpellings("/w") {
-			args := join([]string{opt}, folder, []string{"skills.config=[]"})
-			wantRefused(t, args, opt+" has no value")
+}
+
+// The session puts -C back where the user's folder option stood, so that no two
+// arguments on either side of it are joined.
+func TestCodexArgs_FolderKeepsItsPlace(t *testing.T) {
+	for _, args := range [][]string{
+		{"-i", "a.png", "-C", "/w", "fix it"},
+		{"-i", "a.png", "-C", "/w", "exec", "hi"},
+		{"-m", "-C", "/w", "fix it"},
+		// Codex refuses the -c itself once -C is back after it.
+		{"-c", "-C", "/w", "skills.config=[]"},
+		{"exec", "-C", "/w", "hi"},
+	} {
+		dir, _, rest, at, err := readArgs(args, testCwd)
+		if err != nil {
+			t.Errorf("%q: %v", args, err)
+			continue
 		}
+		if got := slices.Insert(slices.Clone(rest), at, "-C", dir); !reflect.DeepEqual(got, args) {
+			t.Errorf("%q: put back at %d gives %q", args, at, got)
+		}
+	}
+	args := []string{"exec", "hi"}
+	if _, _, rest, at, err := readArgs(args, testCwd); err != nil || at != 0 || !reflect.DeepEqual(rest, args) {
+		t.Errorf("no folder: place %d, rest %q, %v", at, rest, err)
 	}
 }
 
@@ -199,9 +218,8 @@ func TestCodexArgs_ErrorsHoldNoValue(t *testing.T) {
 	for _, v := range []string{"developer_instructions=" + secret, "skills." + secret, "shell_environment_policy.set.K=" + secret} {
 		cases = append(cases, configSpellings(v)...)
 	}
-	cases = append(cases, []string{"-c", "-C", "developer_instructions=" + secret})
 	for _, args := range cases {
-		_, _, _, err := readArgs(args, testCwd)
+		_, _, _, _, err := readArgs(args, testCwd)
 		if err == nil || strings.Contains(err.Error(), secret) {
 			t.Errorf("%q: error %v", args, err)
 		}
@@ -219,7 +237,7 @@ func TestCodexSessionDir_UsesTheArguments(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"-C"}, {"-C", "a", "-C", "b"}, {"-c", "--cd", "a"}, {"resume"}, {"fork"}, {"--worktree"}, {"-c", "skills=1"},
+		{"-C"}, {"-C", "a", "-C", "b"}, {"resume"}, {"fork"}, {"--worktree"}, {"-c", "skills=1"},
 	} {
 		if dir, err := h.SessionDir(args, testCwd); err == nil {
 			t.Errorf("%q: %q, want an error", args, dir)
