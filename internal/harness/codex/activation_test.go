@@ -284,7 +284,7 @@ func active(level, base string, packs []string, skills ...string) harness.Active
 func TestCodexActivation_ReportsWiderLevels(t *testing.T) {
 	up := filepath.FromSlash("/work/repo")
 	other := pk{name: "tl", entry: "rig-crew-tl", skills: map[string]map[string]string{"rig-crew-tl": skillMD("x")}}
-	req := request(t, "project", []model.Pack{po}, rolePack(), other)
+	req := request(t, "project", []model.Pack{po}, rolePack(), other, capability("a", "x"), capability("b"))
 	req.Folders = []harness.Folder{{Path: proj}, {Path: up}}
 	req.Above = []harness.Active{
 		active("project", up, []string{"po"}, "discover", "extra"),
@@ -316,6 +316,22 @@ func TestCodexActivation_ReportsWiderLevels(t *testing.T) {
 	req.Above = []harness.Active{active("project", up, []string{"po"}, "rig-crew-po")}
 	if got := messages(activation(t, req), "second-role"); got != nil {
 		t.Errorf("same role: %v", got)
+	}
+
+	// A wider pack without an entry skill is not a role.
+	req.Above = []harness.Active{active("global", home, []string{"b"})}
+	if got := messages(activation(t, req), "second-role"); got != nil {
+		t.Errorf("wider capability: %v", got)
+	}
+
+	// With no role in the set, two wider levels can still differ.
+	req.Packs = []model.Pack{capA}
+	req.Above = []harness.Active{
+		active("project", up, []string{"po"}, "rig-crew-po"),
+		active("global", home, []string{"tl"}, "rig-crew-tl"),
+	}
+	if got := messages(activation(t, req), "second-role"); len(got) != 1 || !strings.Contains(got[0], `"po"`) || !strings.Contains(got[0], `"tl"`) {
+		t.Errorf("two wider roles: %v", got)
 	}
 }
 
