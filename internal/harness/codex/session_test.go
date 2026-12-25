@@ -297,6 +297,18 @@ func TestCodexSession_NoRoleHasNoActorCheck(t *testing.T) {
 	}
 }
 
+func TestCodexSession_BlankLineBetweenTexts(t *testing.T) {
+	for _, end := range []string{"", "\n"} {
+		req := session(t, []model.Pack{po, capA}, rolePack(), capability("a", "s"))
+		steer(req, "po", "- one"+end)
+		steer(req, "a", "- two"+end)
+		got, _ := setting(sessionArgs(t, req), "developer_instructions")
+		if text := decode(t, got); !strings.HasPrefix(text, "- one\n\n- two\n\nBefore your first") {
+			t.Errorf("ending %q: %q", end, text)
+		}
+	}
+}
+
 func TestCodexSession_NeedsReplaceInstructions(t *testing.T) {
 	steered := session(t, []model.Pack{capA}, capability("a", "s"))
 	steer(steered, "a", "Rules.")

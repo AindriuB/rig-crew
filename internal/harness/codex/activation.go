@@ -21,6 +21,8 @@ const (
 	levelGlobal  = "global"
 	levelProject = "project"
 	levelSession = "session"
+
+	projectIgnore = "*\n" // the .gitignore of a project's copy
 )
 
 // RenderActivation copies the installed packs' skills to where Codex looks. A
@@ -101,7 +103,7 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 		files := skills[name]
 		// A project's copies stay out of its repository.
 		if req.Level == levelProject {
-			files[".gitignore"] = []byte("*\n")
+			files[".gitignore"] = []byte(projectIgnore)
 		}
 		dir := filepath.Join(p.Root, "skills", name)
 		p.OwnDirs = append(p.OwnDirs, dir)

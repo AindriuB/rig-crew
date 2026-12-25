@@ -103,7 +103,7 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	}
 	// After the render, which refuses a set that no use could switch on.
 	if h.Traits().CopiesPacks {
-		if err := checkFresh(ctx, d, c, home, st, h, set, req.Folders, dir); err != nil {
+		if err := checkFresh(ctx, d, c, home, st, h, req, dir); err != nil {
 			return fail(err)
 		}
 	}

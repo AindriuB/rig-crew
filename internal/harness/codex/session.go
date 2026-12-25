@@ -1,9 +1,12 @@
 package codex
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -60,8 +63,7 @@ func (*Harness) SessionArgs(p plan.Plan, req harness.ActivationRequest) ([]strin
 			return nil, errors.New("codex: the session sends developer_instructions, which replaces any you have set; " +
 				"add --replace-instructions before -- to accept that")
 		}
-		// Each stored file ends its last line, so this leaves a blank line between.
-		add("developer_instructions", tomlString(strings.Join(texts, "\n")))
+		add("developer_instructions", tomlString(joinBlocks(texts)))
 	}
 	add("shell_environment_policy.set", "{RIG_ACTOR="+tomlString(req.Actor)+",RIG_WORKFLOW="+tomlString(wf)+"}")
 	if off := switchedOff(req, skills, entries); len(off) > 0 {
@@ -72,6 +74,22 @@ func (*Harness) SessionArgs(p plan.Plan, req harness.ActivationRequest) ([]strin
 	}
 	out = append(append(out, rest[:at]...), "-C", req.Scope.Base)
 	return append(out, rest[at:]...), nil
+}
+
+// joinBlocks leaves a blank line between texts; a stored steering file need not
+// end its last line.
+func joinBlocks(texts []string) string {
+	var b strings.Builder
+	for i, t := range texts {
+		if i > 0 {
+			if !strings.HasSuffix(b.String(), "\n") {
+				b.WriteByte('\n')
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteString(t)
+	}
+	return b.String()
 }
 
 // actorCheck asks the model to look; nothing makes it do so.
@@ -85,17 +103,36 @@ func actorCheck(actor, workflow string) string {
 // looks from the session's folder, that the session does not show: skills of
 // other packs, entry skills, and all but the nearest copy of the rest.
 func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool) []string {
-	// How far each folder's copies are; the global ones are the farthest.
+	copies, nearest := recordedCopies(req)
+	off := map[string]bool{}
+	for _, c := range copies {
+		if !skills[c.name] || entries[c.name] || c.rank > nearest[c.name] {
+			off[c.path] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(off))
+}
+
+// folderRanks is how far each folder Codex searches is from the session's; the
+// global one, rank len(req.Folders), is the farthest.
+func folderRanks(req harness.ActivationRequest) map[string]int {
 	ranks := map[string]int{}
 	for i, f := range req.Folders {
 		ranks[filepath.Clean(f.Path)] = i
 	}
 	ranks[filepath.Clean(req.Scope.Home)] = len(req.Folders)
+	return ranks
+}
 
-	type skillCopy struct {
-		path, name string
-		rank       int
-	}
+// skillCopy is a recorded skill file in a folder Codex searches.
+type skillCopy struct {
+	path, name string
+	rank       int
+}
+
+// recordedCopies lists those copies, and the rank of the nearest of each skill.
+func recordedCopies(req harness.ActivationRequest) ([]skillCopy, map[string]int) {
+	ranks := folderRanks(req)
 	var copies []skillCopy
 	nearest := map[string]int{}
 	for _, a := range req.Above {
@@ -117,13 +154,102 @@ func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool)
 			}
 		}
 	}
-	off := map[string]bool{}
-	for _, c := range copies {
-		if !skills[c.name] || entries[c.name] || c.rank > nearest[c.name] {
-			off[c.path] = true
+	return copies, nearest
+}
+
+// StaleCopies lists the files in which the copies Codex will use of the
+// session's skills, entry skills aside, differ from what use would write now.
+// Each has the content it should have; nil Data means it should be gone.
+func (*Harness) StaleCopies(req harness.ActivationRequest) ([]plan.File, error) {
+	skills := map[string]map[string][]byte{}
+	brings := map[string][]string{} // the session's packs that have each skill
+	entries := map[string]bool{}
+	for _, pk := range req.Packs {
+		in, err := readInstalled(req.HomeFS, pk.Name)
+		if err != nil {
+			return nil, err
+		}
+		entries[in.Entry] = true
+		for _, s := range in.Skills {
+			if skills[s.Name], err = readSkill(req.HomeFS, pk.Name, s); err != nil {
+				return nil, err
+			}
+			brings[s.Name] = append(brings[s.Name], pk.Name)
 		}
 	}
-	return slices.Sorted(maps.Keys(off))
+
+	copies, nearest := recordedCopies(req)
+	var out []plan.File
+	for _, name := range slices.Sorted(maps.Keys(skills)) {
+		if entries[name] {
+			continue
+		}
+		var dir string
+		rank, ok := nearest[name]
+		if ok {
+			i := slices.IndexFunc(copies, func(c skillCopy) bool { return c.name == name && c.rank == rank })
+			dir = filepath.Dir(copies[i].path)
+		} else {
+			var base string
+			if base, rank, ok = nearestHolding(req, brings[name]); !ok {
+				continue // no pack that has it is active, which the caller refuses
+			}
+			dir = filepath.Join(base, ".agents", "skills", name)
+		}
+		fsys, want := req.HomeFS, skills[name]
+		if rank < len(req.Folders) {
+			fsys, want[".gitignore"] = req.Folders[rank].FS, []byte(projectIgnore)
+		}
+		// differs reports that the file of this copy is not data; a missing one
+		// differs from any data, and matches nil.
+		differs := func(file string, data []byte) (bool, error) {
+			got, err := fs.ReadFile(fsys, path.Join(".agents", "skills", name, file))
+			if errors.Is(err, fs.ErrNotExist) {
+				return data != nil, nil
+			}
+			return data == nil || !bytes.Equal(got, data), err
+		}
+		files := maps.Clone(want)
+		for _, a := range req.Above {
+			for _, f := range a.Files {
+				if rel, ok := strings.CutPrefix(f, dir+string(filepath.Separator)); ok {
+					rel = filepath.ToSlash(rel)
+					if _, wanted := want[rel]; !wanted {
+						files[rel] = nil
+					}
+				}
+			}
+		}
+		for _, file := range slices.Sorted(maps.Keys(files)) {
+			stale, err := differs(file, files[file])
+			if err != nil {
+				return nil, fmt.Errorf("codex: skill %q: %w", name, err)
+			}
+			if stale {
+				out = append(out, plan.File{Path: filepath.Join(dir, filepath.FromSlash(file)), Data: files[file]})
+			}
+		}
+	}
+	return out, nil
+}
+
+// nearestHolding is the folder and rank of the nearest activation searched that
+// has one of the packs.
+func nearestHolding(req harness.ActivationRequest, packs []string) (string, int, bool) {
+	ranks := folderRanks(req)
+	base, rank, found := "", 0, false
+	for _, a := range req.Above {
+		dir := a.Project
+		if a.Level == levelGlobal {
+			dir = req.Scope.Home
+		}
+		r, searched := ranks[filepath.Clean(dir)]
+		holds := slices.ContainsFunc(a.Packs, func(p string) bool { return slices.Contains(packs, p) })
+		if searched && holds && (!found || r < rank) {
+			base, rank, found = dir, r, true
+		}
+	}
+	return base, rank, found
 }
 
 // tomlString writes s as a TOML basic string.

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,7 +20,8 @@ import (
 // codexRun is a home with both planning roles installed and a repository.
 type codexRun struct {
 	*env
-	repo string // the project's real path
+	repo    string          // the project's real path
+	adapter harness.Harness // the Codex adapter run uses
 }
 
 func newCodexRun(t *testing.T) *codexRun {
@@ -29,14 +31,14 @@ func newCodexRun(t *testing.T) *codexRun {
 	if err := os.Mkdir(filepath.Join(e.proj, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &codexRun{env: e, repo: realPath(t, e.proj)}
+	return &codexRun{env: e, repo: realPath(t, e.proj), adapter: codex.New()}
 }
 
 // session is rig-crew run in cwd; user is what follows the command name.
 func (c *codexRun) session(cwd, profile string, flags []string, user ...string) (int, string, string) {
 	var out, errb bytes.Buffer
 	d := deps{HomeDir: func() (string, error) { return c.home, nil }, Content: crew.Content(),
-		Registry: harness.NewRegistry(claude.New(), codex.New()), Rig: c.fake,
+		Registry: harness.NewRegistry(claude.New(), c.adapter), Rig: c.fake,
 		Cwd: func() (string, error) { return cwd, nil }, Stdin: strings.NewReader("")}
 	args := append([]string{"run", "--profile", profile, "--harness", "codex"}, flags...)
 	args = append(append(args, "--", os.Args[0]), user...)
@@ -186,22 +188,6 @@ func TestCodexRun_OutdatedCopyRefused(t *testing.T) {
 	c.started(t, c.repo, "product-owner")
 }
 
-// A skill two packs bring is used from the nearer copy, whichever pack wrote it.
-func TestCodexRun_NearerSharedCopyIsChecked(t *testing.T) {
-	c := newCodexRun(t)
-	for _, name := range []string{"one", "two"} {
-		c.ok(t, "pack", "add", capPack(t, name, nil, map[string]any{"skills": []string{"discover"}}))
-		c.ok(t, "install", name, "--harness", "codex")
-		c.ok(t, "profile", "new", name, "--packs", name)
-	}
-	c.activate(t, "one", "")
-	c.activate(t, "two", c.repo)
-	c.newer(t, "one", "two")
-	c.activate(t, "one", "") // the farther copy is fresh, the nearer one is not
-	errs := c.stopped(t, c.repo, "one", []string{"out of date"})
-	wantPrinted(t, errs, "rig-crew use two --project "+quoteArg(c.repo)+" --harness codex")
-}
-
 func TestCodexRun_EditedCopyRefused(t *testing.T) {
 	c := newCodexRun(t)
 	c.activate(t, "product-owner", c.repo)
@@ -220,6 +206,303 @@ func TestCodexRun_FartherCopyDoesNotMatter(t *testing.T) {
 	c.started(t, c.repo, "product-owner")
 	writeFile(t, copied(c.home, "requirements", "SKILL.md"), "edited")
 	c.started(t, c.repo, "product-owner")
+}
+
+// withCaps adds the capability packs one [discover] and two [discover,
+// requirements], installed, each with a profile of its name.
+func withCaps(t *testing.T) *codexRun {
+	t.Helper()
+	c := newCodexRun(t)
+	for name, skills := range map[string][]string{"one": {"discover"}, "two": {"discover", "requirements"}} {
+		c.addPack(t, name, map[string]any{"skills": skills})
+	}
+	return c
+}
+
+func (c *codexRun) addPack(t *testing.T, name string, extra map[string]any) {
+	t.Helper()
+	c.ok(t, "pack", "add", capPack(t, name, nil, extra))
+	c.install(t, "", name)
+	c.ok(t, "profile", "new", name, "--packs", name)
+}
+
+// install installs the packs again, with the overlay from if it is not "".
+func (c *codexRun) install(t *testing.T, from string, packs ...string) {
+	t.Helper()
+	args := append(append([]string{"install"}, packs...), "--harness", "codex")
+	if from != "" {
+		args = append(args, "--from", from)
+	}
+	c.ok(t, args...)
+}
+
+// poolOverlay holds pool skill files, named as skill/file.
+func poolOverlay(t *testing.T, files ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, f := range files {
+		skill, file, _ := strings.Cut(f, "/")
+		text := "Newer.\n"
+		if file == "SKILL.md" {
+			text = "---\nname: " + skill + "\ndescription: ours\n---\nNewer.\n"
+		}
+		writeFile(t, filepath.Join(dir, "pool", "skills", skill, filepath.FromSlash(file)), text)
+	}
+	return dir
+}
+
+// rewrite changes a file of an added pack and installs the pack again.
+func (c *codexRun) rewrite(t *testing.T, pack, file, text string) {
+	t.Helper()
+	writeFile(t, filepath.Join(c.home, ownState, "packs", pack, file), text)
+	c.install(t, "", pack)
+}
+
+func (c *codexRun) rewriteSkills(t *testing.T, pack string, skills ...string) {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"name": pack, "description": "the " + pack + " pack", "skills": skills})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.rewrite(t, pack, "pack.json", string(b))
+}
+
+// use is the command run prints; dir "" is the global level.
+func use(profile, dir string) string {
+	level := " --global"
+	if dir != "" {
+		level = " --project " + quoteArg(dir)
+	}
+	return "rig-crew use " + profile + level + " --harness codex"
+}
+
+// refuses checks that a session in the repository stops and prints commands.
+func (c *codexRun) refuses(t *testing.T, profile string, commands []string, words ...string) string {
+	t.Helper()
+	errs := c.stopped(t, c.repo, profile, words)
+	wantPrinted(t, errs, commands...)
+	return errs
+}
+
+func (c *codexRun) follow(t *testing.T, errs string) {
+	t.Helper()
+	c.ok(t, shellWords(printed(errs)[0])[1:]...)
+}
+
+// noStale is the Codex adapter without StaleCopies.
+type noStale struct{ harness.Harness }
+
+// The numbers are those of the task's case table. G is the global level and R
+// the repository, where the session runs.
+func TestCodexRun_FreshnessCases(t *testing.T) {
+	const g = ""
+	// levels activates one profile globally and one in R.
+	levels := func(t *testing.T, global, project string) *codexRun {
+		c := withCaps(t)
+		c.activate(t, global, g)
+		c.activate(t, project, c.repo)
+		return c
+	}
+	// active is one profile active at one level.
+	active := func(t *testing.T, profile string, project bool) (*codexRun, string) {
+		c := withCaps(t)
+		dir, base := g, c.home
+		if project {
+			dir, base = c.repo, c.repo
+		}
+		c.activate(t, profile, dir)
+		return c, base
+	}
+	discover := poolOverlay(t, "discover/SKILL.md")
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"1 nearer copy of another pack is older", func(t *testing.T) {
+			c := levels(t, "one", "two")
+			c.install(t, discover, "one")
+			c.activate(t, "one", g)
+			errs := c.refuses(t, "one", []string{use("one", c.repo)}, "out of date", "replaces profiles two")
+			c.follow(t, errs)
+			c.started(t, c.repo, "one")
+		}},
+		{"2 the recorded profile fixes it", func(t *testing.T) {
+			c := levels(t, "one", "two")
+			c.install(t, discover, "one", "two")
+			c.activate(t, "one", g)
+			errs := c.refuses(t, "one", []string{use("two", c.repo)}, "out of date")
+			if strings.Contains(errs, "replaces") {
+				t.Fatal(errs)
+			}
+		}},
+		{"3 farther used skill edited", func(t *testing.T) {
+			c := levels(t, "two", "one")
+			writeFile(t, copied(c.home, "discover", "SKILL.md"), "edited")
+			c.started(t, c.repo, "two")
+		}},
+		{"4 farther used skill out of date", func(t *testing.T) {
+			c := levels(t, "two", "one")
+			c.install(t, discover, "one", "two")
+			c.activate(t, "one", c.repo)
+			c.started(t, c.repo, "two")
+		}},
+		{"5 nearer skill outside the session edited", func(t *testing.T) {
+			c := levels(t, "one", "two")
+			writeFile(t, copied(c.repo, "requirements", "SKILL.md"), "edited")
+			c.started(t, c.repo, "one")
+		}},
+		{"6 farther only copy edited", func(t *testing.T) {
+			c := levels(t, "two", "one")
+			file := copied(c.home, "requirements", "SKILL.md")
+			writeFile(t, file, "edited")
+			c.refuses(t, "two", nil, showText(file), "modified")
+		}},
+		{"7 one activation out of date", func(t *testing.T) {
+			c, _ := active(t, "one", false)
+			c.install(t, discover, "one")
+			errs := c.refuses(t, "one", []string{use("one", g)}, "out of date")
+			c.follow(t, errs)
+			c.started(t, c.repo, "one")
+		}},
+		{"8 nearest used copy edited", func(t *testing.T) {
+			c := levels(t, "one", "one")
+			file := copied(c.repo, "discover", "SKILL.md")
+			writeFile(t, file, "edited")
+			c.refuses(t, "one", nil, showText(file), "modified")
+		}},
+		{"9 entry skill edited", func(t *testing.T) {
+			c := newCodexRun(t)
+			c.activate(t, "product-owner", c.repo)
+			writeFile(t, copied(c.repo, "rig-crew-product-owner", "SKILL.md"), "edited")
+			c.started(t, c.repo, "product-owner")
+		}},
+		{"10 only steering updated", func(t *testing.T) {
+			c := withCaps(t)
+			dir := capPack(t, "ruled", nil, map[string]any{"skills": []string{"discover"},
+				"steering": []map[string]string{{"file": "RULES.md", "load": "always"}}})
+			writeFile(t, filepath.Join(dir, "RULES.md"), "- old rule\n")
+			c.ok(t, "pack", "add", dir)
+			c.install(t, "", "ruled")
+			c.ok(t, "profile", "new", "ruled", "--packs", "ruled")
+			c.activate(t, "ruled", g)
+			c.rewrite(t, "ruled", "RULES.md", "- new rule\n")
+			if args := c.started(t, c.repo, "ruled"); !strings.Contains(strings.Join(args, " "), "- new rule") {
+				t.Fatalf("args %q", args)
+			}
+		}},
+		{"11 gitignore of a used copy edited", func(t *testing.T) {
+			c, _ := active(t, "one", true)
+			file := copied(c.repo, "discover", ".gitignore")
+			writeFile(t, file, "edited")
+			c.refuses(t, "one", nil, showText(file), "modified")
+		}},
+		{"12 global copy has no gitignore", func(t *testing.T) {
+			c, _ := active(t, "one", false)
+			if exists(copied(c.home, "discover", ".gitignore")) {
+				t.Fatal("a global .gitignore")
+			}
+			c.started(t, c.repo, "one")
+		}},
+		{"13 file of a used copy deleted", func(t *testing.T) {
+			c, _ := active(t, "one", true)
+			if err := os.Remove(copied(c.repo, "discover", "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+			c.follow(t, c.refuses(t, "one", []string{use("one", c.repo)}, "out of date"))
+			c.started(t, c.repo, "one")
+		}},
+		{"14 pack gained a skill", func(t *testing.T) {
+			c, _ := active(t, "one", true)
+			c.rewriteSkills(t, "one", "discover", "requirements")
+			c.follow(t, c.refuses(t, "one", []string{use("one", c.repo)}, "out of date"))
+			c.started(t, c.repo, "one")
+		}},
+		{"14 skill gained a file", func(t *testing.T) {
+			c, _ := active(t, "one", false)
+			c.install(t, poolOverlay(t, "discover/SKILL.md", "discover/refs/more.md"), "one")
+			c.follow(t, c.refuses(t, "one", []string{use("one", g)}, "out of date"))
+			c.started(t, c.repo, "one")
+		}},
+		{"15 skill lost a file", func(t *testing.T) {
+			c := withCaps(t)
+			c.install(t, poolOverlay(t, "discover/SKILL.md", "discover/refs/more.md"), "one")
+			c.activate(t, "one", c.repo)
+			c.install(t, discover, "one")
+			c.follow(t, c.refuses(t, "one", []string{use("one", c.repo)}, "out of date"))
+			c.started(t, c.repo, "one")
+		}},
+		{"16 pack lost a skill", func(t *testing.T) {
+			c, _ := active(t, "two", true)
+			c.rewriteSkills(t, "two", "discover")
+			c.started(t, c.repo, "two")
+		}},
+		{"17 pack with only steering updated", func(t *testing.T) {
+			c := newCodexRun(t)
+			dir := capPack(t, "rules", nil, map[string]any{"steering": []map[string]string{{"file": "RULES.md", "load": "always"}}})
+			writeFile(t, filepath.Join(dir, "RULES.md"), "- old rule\n")
+			c.ok(t, "pack", "add", dir)
+			c.install(t, "", "rules")
+			c.ok(t, "profile", "new", "rules", "--packs", "rules")
+			c.activate(t, "rules", g)
+			c.rewrite(t, "rules", "RULES.md", "- new rule\n")
+			c.started(t, c.repo, "rules")
+		}},
+		{"18 pack with no skills not active", func(t *testing.T) {
+			c := newCodexRun(t)
+			c.addPack(t, "bare", nil)
+			c.refuses(t, "bare", []string{use("bare", c.repo)}, "not active")
+		}},
+		{"19 both dry runs refuse", func(t *testing.T) {
+			c := levels(t, "one", "two")
+			c.install(t, discover, "one", "two")
+			c.activate(t, "one", g)
+			file := copied(c.repo, "requirements", "SKILL.md")
+			writeFile(t, file, "edited")
+			c.refuses(t, "one", nil, showText(copied(c.repo, "discover", "SKILL.md")), showText(file), "modified")
+		}},
+		{"20 recorded profile deleted", func(t *testing.T) {
+			c := levels(t, "one", "two")
+			c.install(t, discover, "one")
+			c.activate(t, "one", g)
+			if err := os.Remove(filepath.Join(c.home, ownState, "profiles", "two.json")); err != nil {
+				t.Fatal(err)
+			}
+			c.follow(t, c.refuses(t, "one", []string{use("one", c.repo)}, "replaces profiles two"))
+			c.started(t, c.repo, "one")
+		}},
+		{"21 out of date at both levels", func(t *testing.T) {
+			c := levels(t, "two", "one")
+			c.install(t, poolOverlay(t, "discover/SKILL.md", "requirements/SKILL.md"), "one", "two")
+			c.follow(t, c.refuses(t, "two", []string{use("one", c.repo)}, "out of date"))
+			c.follow(t, c.refuses(t, "two", []string{use("two", g)}, "out of date"))
+			c.started(t, c.repo, "two")
+		}},
+		{"22 out of date above the repository", func(t *testing.T) {
+			c := withCaps(t)
+			above := realPath(t, t.TempDir())
+			repo := filepath.Join(above, "repo")
+			if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c.activate(t, "one", above)
+			c.install(t, discover, "one")
+			c.activate(t, "one", repo)
+			c.started(t, repo, "one")
+		}},
+		{"23 edited by hand to the installed text", func(t *testing.T) {
+			c, _ := active(t, "one", true)
+			c.install(t, discover, "one")
+			writeFile(t, copied(c.repo, "discover", "SKILL.md"), readFile(t, c.codexDir("one", "skills", "discover", "SKILL.md")))
+			c.started(t, c.repo, "one")
+		}},
+		{"24 harness cannot list stale copies", func(t *testing.T) {
+			c, _ := active(t, "one", true)
+			c.adapter = noStale{codex.New()}
+			c.refuses(t, "one", nil, "cannot check")
+		}},
+	} {
+		t.Run(tc.name, tc.run)
+	}
 }
 
 func TestCodexRun_TwoRolesOneShown(t *testing.T) {
