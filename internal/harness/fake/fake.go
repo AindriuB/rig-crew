@@ -58,4 +58,4 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 }
 
 // SessionArgs returns Args.
-func (h *Harness) SessionArgs(plan.Plan) []string { return h.Args }
+func (h *Harness) SessionArgs(plan.Plan, []string) ([]string, error) { return h.Args, nil }

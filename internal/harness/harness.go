@@ -59,8 +59,9 @@ type Harness interface {
 	Registration(pack, home string) (plan.Plan, bool)
 	// RenderActivation switches installed packs on at one level.
 	RenderActivation(c *catalog.Catalog, req ActivationRequest) (plan.Plan, error)
-	// SessionArgs is what a session plan adds to the harness command line.
-	SessionArgs(p plan.Plan) []string
+	// SessionArgs is what a session plan adds to the harness command line. args
+	// are the user's own arguments; it refuses those that would undo the plan.
+	SessionArgs(p plan.Plan, args []string) ([]string, error)
 }
 
 // Registry holds the adapters its caller gave it.

@@ -90,7 +90,11 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
 	}
 
-	argv := append([]string{command[0]}, h.SessionArgs(p)...)
+	added, err := h.SessionArgs(p, command[1:])
+	if err != nil {
+		return fail(err)
+	}
+	argv := append([]string{command[0]}, added...)
 	argv = append(argv, command[1:]...)
 	if *dryRun {
 		if _, err := install.Apply(ctx, p, install.Options{DryRun: true}); err != nil {

@@ -32,7 +32,7 @@ func (*Harness) RenderActivation(*catalog.Catalog, harness.ActivationRequest) (p
 }
 
 // SessionArgs adds nothing.
-func (*Harness) SessionArgs(plan.Plan) []string { return nil }
+func (*Harness) SessionArgs(plan.Plan, []string) ([]string, error) { return nil, nil }
 
 func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, error) {
 	root := h.Root(req.Scope)
