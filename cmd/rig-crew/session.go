@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +20,7 @@ import (
 	"github.com/AindriuB/rig-crew/internal/plan"
 )
 
-const runUsage = "usage: rig-crew run --profile <profile>[,<profile>] [--harness claude] [--dry-run] -- <cmd> [args...]"
+const runUsage = "usage: rig-crew run --profile <profile>[,<profile>] [--harness claude] [--dry-run] [--replace-instructions] -- <cmd> [args...]"
 
 // clearCommand clears the record of a session that run could not.
 func clearCommand(name string) string { return "rig-crew use --off --session " + quoteArg(name) }
@@ -38,8 +39,9 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	f := flag.NewFlagSet("rig-crew run", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	list := f.String("profile", "", "comma-separated profile names")
-	harnessName := f.String("harness", "claude", "harness name")
+	harnessName := f.String("harness", defaultHarness, "harness name")
 	dryRun := f.Bool("dry-run", false, "check and print, write and start nothing")
+	replace := f.Bool("replace-instructions", false, "let the session replace your own developer instructions")
 	if f.Parse(args[:at]) != nil || f.NArg() > 0 {
 		return usageErr()
 	}
@@ -90,14 +92,21 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	}
 	above := lessSpecific(st, h.Name(), dir)
 	name := fmt.Sprintf("run-%d-%s", os.Getpid(), rand.Text()[:8])
-	req, err := a.request(install.LevelSession, homeScope(home), set, packsOf(above), name, dir)
+	// Base is the folder the session works in.
+	req, err := a.request(install.LevelSession, plan.Scope{Base: dir, Home: home}, set, packsOf(above), name, dir)
 	if err != nil {
 		return fail(err)
 	}
-	req.Args = command[1:]
+	req.Args, req.ReplaceInstructions = command[1:], *replace
 	p, err := h.RenderActivation(c, req)
 	if err != nil {
 		return fail(err)
+	}
+	// After the render, which refuses a set that no use could switch on.
+	if h.Traits().CopiesPacks {
+		if err := checkFresh(ctx, d, c, home, st, h, req, dir); err != nil {
+			return fail(err)
+		}
 	}
 	for _, r := range append(p.Reports, a.denyReports(above, set)...) {
 		fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
@@ -106,6 +115,12 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	rest, err := h.SessionArgs(p, req)
 	if err != nil {
 		return fail(err)
+	}
+	// An error can come with a path: a match in the current folder.
+	file, _ := exec.LookPath(command[0])
+	if unsafeBatchFile(runtime.GOOS, file, command[1:], rest) {
+		return fail(fmt.Errorf("%s is a Windows batch file, and batch files do not pass the role's instructions through safely; "+
+			"give the path of the real executable in its place", showText(file)))
 	}
 	argv := append([]string{command[0]}, rest...)
 	if *dryRun {
@@ -139,6 +154,20 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		cmd.Stdin = os.Stdin
 	}
 	return runChild(cmd, signals, stderr)
+}
+
+// unsafeBatchFile reports that file is a Windows batch file and that final adds
+// to user's arguments one holding a double quote. A batch file does not read Go's
+// quoting back, so the text of such an argument could run as a command.
+func unsafeBatchFile(goos, file string, user, final []string) bool {
+	// Windows drops trailing dots and spaces from a file name.
+	name := strings.ToLower(strings.TrimRight(file, ". "))
+	if goos != "windows" || !strings.HasSuffix(name, ".cmd") && !strings.HasSuffix(name, ".bat") {
+		return false
+	}
+	return slices.ContainsFunc(final, func(a string) bool {
+		return strings.Contains(a, `"`) && !slices.Contains(user, a)
+	})
 }
 
 // printDryRun names what run would write and start. The session name is an

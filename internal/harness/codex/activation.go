@@ -20,13 +20,16 @@ import (
 const (
 	levelGlobal  = "global"
 	levelProject = "project"
+	levelSession = "session"
+
+	projectIgnore = "*\n" // the .gitignore of a project's copy
 )
 
-// RenderActivation copies the installed packs' skills to where Codex looks.
-// A session is not supported yet.
+// RenderActivation copies the installed packs' skills to where Codex looks. A
+// session copies nothing: its record has no files.
 func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationRequest) (plan.Plan, error) {
-	if req.Level != levelGlobal && req.Level != levelProject {
-		return plan.Plan{}, fmt.Errorf("codex: activating packs for a session is not supported: %w", errors.ErrUnsupported)
+	if req.Level != levelGlobal && req.Level != levelProject && req.Level != levelSession {
+		return plan.Plan{}, fmt.Errorf("codex: unknown activation level %q", req.Level)
 	}
 	var roles []string
 	for _, pk := range req.Packs {
@@ -45,7 +48,12 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 		Activation: &plan.Activation{Harness: h.Name(), Level: req.Level, Profiles: slices.Clone(req.Profiles)},
 	}
 	if wf := req.Workflow; wf.Name != "" {
-		p.Workflow = &plan.WorkflowFile{Name: wf.Name, Path: filepath.Join(home, ".rig", "workflows", wf.Name+".json"), Data: wf.Data}
+		p.Workflow = &plan.WorkflowFile{Name: wf.Name, Path: workflowPath(home, wf.Name), Data: wf.Data}
+	}
+	if req.Level == levelSession {
+		// The installed packs' root, which a record with no files may have.
+		p.Owner = "session:" + req.SessionName
+		p.StateDir, p.Root = filepath.Join(home, stateDir), filepath.Join(home, stateDir, "codex")
 	}
 
 	skills := map[string]map[string][]byte{}
@@ -85,12 +93,17 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 		}
 	}
 
+	if req.Level == levelSession {
+		p.Reports = policyReports(req)
+		return p, nil
+	}
+
 	names := slices.Sorted(maps.Keys(skills))
 	for _, name := range names {
 		files := skills[name]
 		// A project's copies stay out of its repository.
 		if req.Level == levelProject {
-			files[".gitignore"] = []byte("*\n")
+			files[".gitignore"] = []byte(projectIgnore)
 		}
 		dir := filepath.Join(p.Root, "skills", name)
 		p.OwnDirs = append(p.OwnDirs, dir)
@@ -102,14 +115,23 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 	if len(names) > 0 {
 		p.Reports = append(p.Reports, plan.Report{Code: "opencode-reads-skills", Message: "OpenCode reads .agents/skills too, so it sees these skills"})
 	}
-	if len(req.Allow)+len(req.Deny)+len(req.ShellAllow) > 0 {
-		p.Reports = append(p.Reports, plan.Report{Code: "policy-not-enforced", Message: "Codex does not enforce the packs' allow and deny lists"})
-	}
+	p.Reports = append(p.Reports, policyReports(req)...)
 	p.Reports = append(p.Reports, steeringReports...)
 	if req.Level == levelProject {
 		p.Reports = append(p.Reports, widerReports(req, names)...)
 	}
 	return p, nil
+}
+
+func policyReports(req harness.ActivationRequest) []plan.Report {
+	if len(req.Allow)+len(req.Deny)+len(req.ShellAllow) == 0 {
+		return nil
+	}
+	return []plan.Report{{Code: "policy-not-enforced", Message: "Codex does not enforce the packs' allow and deny lists"}}
+}
+
+func workflowPath(home, name string) string {
+	return filepath.Join(home, ".rig", "workflows", name+".json")
 }
 
 // readInstalled reads installed.json of a pack under ~/.rig-crew/codex.

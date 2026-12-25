@@ -28,17 +28,30 @@ func (*Harness) ActivationOwner(level string) string { return "activation:" + le
 
 // SessionDir is the folder the user's arguments choose, or cwd.
 func (*Harness) SessionDir(args []string, cwd string) (string, error) {
+	if err := checkConfigValue(args); err != nil {
+		return "", err
+	}
 	dir, _, _, _, err := readArgs(args, cwd)
 	return dir, err
 }
 
+// checkConfigValue refuses -c with the folder option as its value: what
+// follows would be read as the folder, and an error would repeat it.
+func checkConfigValue(args []string) error {
+	for i := 1; i < len(args) && args[i-1] != "--"; i++ {
+		a := args[i]
+		if args[i-1] != "-c" && args[i-1] != "--config" {
+			continue
+		}
+		if _, ok := attached(a, "-C", "--cd"); ok || a == "-C" || a == "--cd" {
+			return fmt.Errorf("codex: %s needs a key=value before -C or --cd", args[i-1])
+		}
+	}
+	return nil
+}
+
 // Registration reports that Codex registers nothing.
 func (*Harness) Registration(string, string) (plan.Plan, bool) { return plan.Plan{}, false }
-
-// SessionArgs passes the user's arguments on.
-func (*Harness) SessionArgs(_ plan.Plan, req harness.ActivationRequest) ([]string, error) {
-	return req.Args, nil
-}
 
 func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, error) {
 	root := h.Root(req.Scope)
