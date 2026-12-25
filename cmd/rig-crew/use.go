@@ -23,26 +23,40 @@ import (
 )
 
 const useUsage = "usage: rig-crew use <profile>[,<profile>] (--global | --project DIR) [--harness claude] [--dry-run] [--json]\n" +
-	"       rig-crew use --off (--global | --project DIR | --session NAME) [--dry-run] [--json]"
+	"       rig-crew use --off (--global | --project DIR | --session NAME) [--harness claude] [--dry-run] [--json]"
 
 type useOut struct {
 	installOut
 	Outdated []outdatedOut `json:"outdated"`
 }
 
-// outdatedOut is a project to refresh (Command) or one that cannot be checked (Reason).
+// outdatedOut is an activation to refresh (Command) or one that cannot be
+// checked (Reason). Project is empty for a global one.
 type outdatedOut struct {
-	Project  string   `json:"project"`
+	Level    string   `json:"level"`
+	Project  string   `json:"project,omitempty"`
 	Profiles []string `json:"profiles"`
 	Command  string   `json:"command,omitempty"`
 	Reason   string   `json:"reason,omitempty"`
 }
 
 func (o outdatedOut) String() string {
-	if o.Reason != "" {
-		return fmt.Sprintf("outdated %s: cannot check: %s", showText(o.Project), showText(o.Reason))
+	where, what, value := showText(o.Project), "project path", o.Project
+	if o.Level == install.LevelGlobal {
+		where, what, value = "global", "command", o.Command
 	}
-	return fmt.Sprintf("outdated %s: refresh with: %s", showText(o.Project), showCommand(o.Command, "project path", o.Project))
+	if o.Reason != "" {
+		return fmt.Sprintf("outdated %s: cannot check: %s", where, showText(o.Reason))
+	}
+	return fmt.Sprintf("outdated %s: refresh with: %s", where, showCommand(o.Command, what, value))
+}
+
+// harnessFlag is what a printed command adds to name the harness.
+func harnessFlag(harnessName string) string {
+	if harnessName == defaultHarness {
+		return ""
+	}
+	return " --harness " + quoteArg(harnessName)
 }
 
 // activator composes and renders activations of one harness.
@@ -112,10 +126,7 @@ func (a activator) ready(ctx context.Context, d deps, st install.State, profiles
 		}
 	}
 	if len(missing) > 0 {
-		line := "rig-crew install " + strings.Join(missing, " ")
-		if a.h.Name() != "claude" {
-			line += " --harness " + a.h.Name()
-		}
+		line := "rig-crew install " + strings.Join(missing, " ") + harnessFlag(a.h.Name())
 		return set, ownLines(fmt.Sprintf("packs not installed: %s\nrun: %s", strings.Join(missing, ", "), line))
 	}
 	if set.MinRig != "" {
@@ -172,8 +183,11 @@ func packsOf(levels []install.ActivationState) []string {
 }
 
 // denyReports warns where a deny of a level above covers an allow of the set,
-// because a deny at any level wins.
+// because a deny at any level wins where the harness enforces denies.
 func (a activator) denyReports(levels []install.ActivationState, set activate.Set) []plan.Report {
+	if !a.h.Traits().EnforcesDenies {
+		return nil
+	}
 	var out []plan.Report
 	for _, l := range levels {
 		where := "global"
@@ -197,29 +211,50 @@ func (a activator) denyReports(levels []install.ActivationState, set activate.Se
 	return out
 }
 
-// outdatedProjects applies each recorded project activation again as a dry run,
-// against a global activation of globalPacks for globalHarness.
-func outdatedProjects(ctx context.Context, d deps, home string, st install.State, globalHarness string, globalPacks []string) []outdatedOut {
+// outdated applies recorded activations again as a dry run: each project's
+// against the global activation of its harness, and the global one of a harness
+// that copies packs. used, if set, is the harness whose global activation the
+// command itself sets to usedPacks, or removes.
+func outdated(ctx context.Context, d deps, home string, st install.State, used string, usedPacks []string) []outdatedOut {
 	out := []outdatedOut{}
 	c, loadErr := loadCatalog(d, home, "")
+	globals := map[string][]string{} // packs by harness
 	for _, a := range activations(st) {
-		if a.Level != install.LevelProject {
-			continue
+		if a.Level == install.LevelGlobal {
+			globals[a.Harness] = a.Packs
 		}
+	}
+	if used != "" {
+		globals[used] = usedPacks
+	}
+	for _, a := range activations(st) {
 		var off []string
-		if a.Harness == globalHarness {
-			off = globalPacks
+		switch a.Level {
+		case install.LevelProject:
+			off = globals[a.Harness]
+		case install.LevelGlobal:
+			// An unknown harness is kept, so that it is reported.
+			h, err := d.Registry.Lookup(a.Harness)
+			if a.Harness == used || err == nil && !h.Traits().CopiesPacks {
+				continue
+			}
+		default:
+			continue
 		}
 		changed, err := false, loadErr
 		if err == nil {
 			changed, err = wouldChange(ctx, d, c, home, st, a, off)
 		}
-		o := outdatedOut{Project: a.Project, Profiles: a.Profiles}
+		o := outdatedOut{Level: a.Level, Project: a.Project, Profiles: a.Profiles}
 		switch {
 		case err != nil:
 			o.Reason = err.Error()
 		case changed:
-			o.Command = "rig-crew use " + strings.Join(a.Profiles, ",") + " --project " + quoteArg(a.Project)
+			where := " --global"
+			if a.Level == install.LevelProject {
+				where = " --project " + quoteArg(a.Project)
+			}
+			o.Command = "rig-crew use " + strings.Join(a.Profiles, ",") + where + harnessFlag(a.Harness)
 		default:
 			continue
 		}
@@ -238,7 +273,11 @@ func wouldChange(ctx context.Context, d deps, c *catalog.Catalog, home string, s
 		return false, err
 	}
 	v := activator{h, c, home, st, d.Getenv}
-	req, err := v.request(install.LevelProject, plan.Scope{Base: a.Project, Home: home}, set, off, "", a.Project)
+	scope, project := homeScope(home), ""
+	if a.Level == install.LevelProject {
+		scope, project = plan.Scope{Base: a.Project, Home: home}, a.Project
+	}
+	req, err := v.request(a.Level, scope, set, off, "", project)
 	if err != nil {
 		return false, err
 	}
@@ -341,6 +380,32 @@ func spelledIn(st install.State, dir string) string {
 	return dir
 }
 
+// offHints names each other harness active at the level, after a removal that
+// found nothing for harnessName.
+func offHints(st install.State, level, project, harnessName string) []string {
+	var out []string
+	for _, a := range activations(st) {
+		if a.Level != level || a.Harness == harnessName || level == install.LevelProject && !sameDir(a.Project, project) {
+			continue
+		}
+		where := "globally"
+		if level == install.LevelProject {
+			where = "in project " + showText(project)
+		}
+		out = append(out, fmt.Sprintf("%s is active %s; to turn it off, run: %s", showName(a.Harness), where,
+			showCommand(offCommand(level, project, a.Harness), "project path or harness", project)))
+	}
+	return out
+}
+
+// recordOnly is the line for a change that touched the record and no file.
+func recordOnly(res install.Result, line string) string {
+	if !res.Changed || slices.ContainsFunc(res.Actions, func(a install.Action) bool { return a.Kind != install.KindUnchanged }) {
+		return ""
+	}
+	return line
+}
+
 // splitProfiles reads <profile>[,<profile>]; false when a name is missing.
 func splitProfiles(list string) ([]string, bool) {
 	names := strings.Split(list, ",")
@@ -355,7 +420,7 @@ type useCmd struct {
 
 func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
 	cmd := useCmd{cmdFlags: *newFlags("use", stderr, false, false, false, true)}
-	cmd.harness = cmd.fs.String("harness", "claude", "harness name")
+	cmd.harness = cmd.fs.String("harness", defaultHarness, "harness name")
 	cmd.global = cmd.fs.Bool("global", false, "the user default")
 	cmd.project = cmd.fs.String("project", "", "one project directory")
 	cmd.off = cmd.fs.Bool("off", false, "remove the activation of the level")
@@ -401,18 +466,29 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 
 	var res install.Result
 	var reports []plan.Report
-	var globalPacks []string
+	var globalPacks, hints []string
+	recorded := "activation recorded, no files changed"
 	if *cmd.off {
-		sd, owner := filepath.Join(home, ownState), "activation:"+install.LevelGlobal
-		switch {
-		case project != "":
-			sd, owner = filepath.Join(project, ownState), "activation:"+install.LevelProject
-		case *cmd.session != "":
-			owner = "session:" + *cmd.session
+		recorded = "activation removed, no files changed"
+		level, sd := install.LevelGlobal, filepath.Join(home, ownState)
+		if project != "" {
+			level, sd = install.LevelProject, filepath.Join(project, ownState)
+		}
+		owner := h.ActivationOwner(level)
+		if *cmd.session != "" {
+			owner, recorded = "session:"+*cmd.session, "session "+showName(*cmd.session)+" cleared"
 		}
 		res, err = install.Remove(ctx, home, sd, owner, install.Options{DryRun: *cmd.dryRun})
 		if err != nil && !errors.Is(err, install.ErrNotInstalled) {
 			return fail(err)
+		}
+		if err != nil && *cmd.session == "" {
+			// Nothing was to be removed, so a failure here does not change the exit code.
+			if st, err := install.ReadState(home, project); err != nil {
+				hints = []string{"rig-crew use: cannot check what else is active: " + errText(err)}
+			} else {
+				hints = offHints(st, level, project, h.Name())
+			}
 		}
 	} else {
 		c, err := loadCatalog(d, home, "")
@@ -447,23 +523,29 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		globalPacks = packNames(composed)
 	}
 
-	outdated := []outdatedOut{}
+	refresh := []outdatedOut{}
 	if *cmd.global {
 		// The command's own work is done, so a failure here does not change the exit code.
 		if st, err := install.ReadState(home, ""); err != nil {
 			fmt.Fprintf(stderr, "rig-crew use: cannot check which projects are outdated: %s\n", errText(err))
 		} else {
-			outdated = outdatedProjects(ctx, d, home, st, h.Name(), globalPacks)
+			refresh = outdated(ctx, d, home, st, h.Name(), globalPacks)
 		}
+	}
+	for _, hint := range hints {
+		fmt.Fprintln(stderr, hint)
 	}
 	if *cmd.json {
 		for _, r := range reports {
 			fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
 		}
-		return printJSON(stdout, useOut{outputOf(res, plan.Plan{Reports: reports}), outdated})
+		return printJSON(stdout, useOut{outputOf(res, plan.Plan{Reports: reports}), refresh})
 	}
 	code := printResult(stdout, stderr, false, res, plan.Plan{Reports: reports})
-	for _, o := range outdated {
+	if line := recordOnly(res, recorded); line != "" && !*cmd.dryRun {
+		fmt.Fprintln(stdout, line)
+	}
+	for _, o := range refresh {
 		fmt.Fprintln(stderr, o)
 	}
 	return code
