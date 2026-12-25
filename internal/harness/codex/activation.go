@@ -57,6 +57,10 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 		if err != nil {
 			return plan.Plan{}, err
 		}
+		// The role checks read the catalog and the files come from the install.
+		if (in.Entry != "") != pk.IsRole() {
+			return plan.Plan{}, fmt.Errorf("codex: pack %q: the installed pack is out of date; run: rig-crew install %s --harness codex", pk.Name, pk.Name)
+		}
 		for _, s := range in.Skills {
 			files, err := readSkill(req.HomeFS, pk.Name, s)
 			if err != nil {

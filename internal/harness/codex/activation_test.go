@@ -306,6 +306,12 @@ func TestCodexActivation_ReportsWiderLevels(t *testing.T) {
 		t.Errorf("twice: %v", twice)
 	}
 
+	// The set's role differs from the only wider one.
+	req.Above = []harness.Active{active("global", home, []string{"tl"}, "rig-crew-tl")}
+	if got := messages(activation(t, req), "second-role"); len(got) != 1 || !strings.Contains(got[0], `"po"`) || !strings.Contains(got[0], `"tl"`) {
+		t.Errorf("global role: %v", got)
+	}
+
 	// The same role at two levels is not a second role.
 	req.Above = []harness.Active{active("project", up, []string{"po"}, "rig-crew-po")}
 	if got := messages(activation(t, req), "second-role"); got != nil {
@@ -324,5 +330,42 @@ func TestCodexActivation_StopsAtTheRepositoryRoot(t *testing.T) {
 	got := strings.Join(messages(activation(t, req), "wider-skills-apply"), "\n")
 	if !strings.Contains(got, `"near"`) || strings.Contains(got, `"far"`) {
 		t.Fatalf("reported %q", got)
+	}
+}
+
+func TestCodexActivation_RefusesAStaleRole(t *testing.T) {
+	// "a" was installed with an actor that the catalog's pack no longer names.
+	wasRole := pk{name: "a", entry: "rig-crew-a", skills: map[string]map[string]string{"rig-crew-a": skillMD(storedEntry)}}
+	// "po" was installed before the catalog's pack named an actor.
+	wasCapability := capability("po", "x")
+	for name, req := range map[string]harness.ActivationRequest{
+		"installed role":            request(t, "global", []model.Pack{capA}, wasRole),
+		"installed role beside one": request(t, "global", []model.Pack{capA, po}, wasRole, rolePack()),
+		"catalog role":              request(t, "global", []model.Pack{po}, wasCapability),
+	} {
+		t.Run(name, func(t *testing.T) {
+			stale := req.Packs[0].Name
+			_, err := codex.New().RenderActivation(nil, req)
+			wantWords(t, err, "out of date", "rig-crew install "+stale+" --harness codex")
+		})
+	}
+}
+
+func TestCodexActivation_RefusesABadInstalledList(t *testing.T) {
+	// Each case has a file where the cleaned path leads, so only the check refuses.
+	for name, c := range map[string]struct{ list, at, want string }{
+		"skill ..":  {`{"skills":[{"name":"..","files":["SKILL.md"]}]}`, "SKILL.md", "not a folder name"},
+		"file ../x": {`{"skills":[{"name":"s","files":["../x"]}]}`, "skills/x", "not a path"},
+		"not JSON":  {`not JSON`, "SKILL.md", "installed.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := request(t, "global", []model.Pack{capA})
+			req.HomeFS = fstest.MapFS{
+				".rig-crew/codex/a/installed.json": {Data: []byte(c.list)},
+				".rig-crew/codex/a/" + c.at:        {Data: []byte("x")},
+			}
+			_, err := codex.New().RenderActivation(nil, req)
+			wantWords(t, err, c.want)
+		})
 	}
 }
