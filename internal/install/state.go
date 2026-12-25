@@ -118,6 +118,7 @@ type ActivationState struct {
 	Scope   string
 	Project string
 	plan.Activation
+	Files []string // absolute paths the record lists
 }
 
 // State is what the v2 manifests record.
@@ -145,7 +146,7 @@ func ReadState(home, project string) (State, error) {
 	if err != nil {
 		return st, err
 	}
-	collect := func(m *manifest, scope, proj string) {
+	collect := func(m *manifest, sd, scope, proj string) {
 		for _, name := range sortedKeys(m.Roles) {
 			r := m.Roles[name]
 			if name == userOwner {
@@ -155,11 +156,11 @@ func ReadState(home, project string) (State, error) {
 				st.Packs = append(st.Packs, PackState{Owner: name, Harness: r.Harness, Scope: scope, Project: proj})
 			}
 			if r.Activation != nil {
-				st.Activations = append(st.Activations, ActivationState{Owner: name, Scope: scope, Project: proj, Activation: plan.Activation{Harness: r.Activation.Harness, Level: r.Activation.Level, Profiles: r.Activation.Profiles, Packs: r.Activation.Packs}})
+				st.Activations = append(st.Activations, ActivationState{Owner: name, Scope: scope, Project: proj, Activation: plan.Activation{Harness: r.Activation.Harness, Level: r.Activation.Level, Profiles: r.Activation.Profiles, Packs: r.Activation.Packs}, Files: recordedFiles(r, sd)})
 			}
 		}
 	}
-	collect(g, "global", "")
+	collect(g, gdir, "global", "")
 	projects := slices.Clone(g.projects)
 	listed := slices.Contains(projects, project)
 	if project != "" && !listed {
@@ -182,7 +183,22 @@ func ReadState(home, project string) (State, error) {
 		if err != nil {
 			return st, err
 		}
-		collect(m, "project", proj)
+		collect(m, pdir, "project", proj)
 	}
 	return st, nil
+}
+
+// recordedFiles lists the files of r, a record in the state dir sd. A project's
+// manifest can be a cloned repo's, so a path outside a sound root is left out.
+func recordedFiles(r *roleRec, sd string) []string {
+	if checkRoot(r.Root, sd) != nil || checkPath(r.Root) != nil {
+		return nil
+	}
+	var out []string
+	for _, rel := range sortedKeys(r.Files) {
+		if abs, ok := absRel(r.Root, rel); ok {
+			out = append(out, abs)
+		}
+	}
+	return out
 }

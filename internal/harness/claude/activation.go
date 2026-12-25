@@ -19,6 +19,15 @@ const (
 	levelSession = "session"
 )
 
+// Traits: Claude enforces denies and loads packs from their installed copy.
+func (*Harness) Traits() harness.Traits { return harness.Traits{EnforcesDenies: true} }
+
+// ActivationOwner is activation:<level>.
+func (*Harness) ActivationOwner(level string) string { return "activation:" + level }
+
+// SessionDir is cwd: no Claude argument is read for it.
+func (*Harness) SessionDir(_ []string, cwd string) (string, error) { return cwd, nil }
+
 // RenderActivation switches installed packs on at one level through settings.
 func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationRequest) (plan.Plan, error) {
 	enabled, err := enabledPlugins(req)
@@ -27,7 +36,7 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 	}
 	home := req.Scope.Home
 	p := plan.Plan{
-		Harness: h.Name(), Scope: req.Scope, Owner: "activation:" + req.Level,
+		Harness: h.Name(), Scope: req.Scope, Owner: h.ActivationOwner(req.Level),
 		Activation: &plan.Activation{Harness: h.Name(), Level: req.Level, Profiles: slices.Clone(req.Profiles)},
 	}
 	for _, pk := range req.Packs {
@@ -151,6 +160,12 @@ func sessionPlan(p plan.Plan, req harness.ActivationRequest, enabled map[string]
 			}
 		}
 	}
+	if req.ReplaceInstructions {
+		p.Reports = append(p.Reports, plan.Report{
+			Code:    "replace-instructions-unused",
+			Message: "Claude adds the session's steering beside your instructions, so replacing them has no effect",
+		})
+	}
 	type permissions struct {
 		Allow []string `json:"allow"`
 		Deny  []string `json:"deny"`
@@ -216,13 +231,14 @@ func pathsRules(req harness.ActivationRequest) ([]plan.File, error) {
 	return files, nil
 }
 
-// SessionArgs passes the session file with --settings; other plans add nothing.
-// Claude keeps only the last --settings, so a session refuses one in args.
-func (*Harness) SessionArgs(p plan.Plan, args []string) ([]string, error) {
+// SessionArgs passes the session file with --settings, before the user's
+// arguments; other plans add nothing. Claude keeps only the last --settings, so
+// a session refuses one in them.
+func (*Harness) SessionArgs(p plan.Plan, req harness.ActivationRequest) ([]string, error) {
 	if p.Activation == nil || p.Activation.Level != levelSession || len(p.Files) != 1 {
-		return nil, nil
+		return req.Args, nil
 	}
-	for _, a := range args {
+	for _, a := range req.Args {
 		if a == "--" {
 			break
 		}
@@ -232,5 +248,5 @@ func (*Harness) SessionArgs(p plan.Plan, args []string) ([]string, error) {
 				"put your settings in .claude/settings.local.json or ~/.claude/settings.json, which Claude combines with the session's")
 		}
 	}
-	return []string{"--settings", p.Files[0].Path}, nil
+	return append([]string{"--settings", p.Files[0].Path}, req.Args...), nil
 }

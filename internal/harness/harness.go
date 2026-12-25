@@ -32,6 +32,28 @@ type PackRequest struct {
 	HomeFS fs.FS // read-only view rooted at Home, or nil
 }
 
+// Traits is what the command layer needs to know about a harness.
+type Traits struct {
+	EnforcesDenies bool // denies are enforced
+	// CopiesPacks: an activation holds copies of the installed pack, so it can
+	// go out of date at any level and a session needs one.
+	CopiesPacks        bool
+	RoleInstallClashes bool // an old install --role writes the same folders as an activation
+}
+
+// Folder is a read-only view rooted at Path.
+type Folder struct {
+	Path string
+	FS   fs.FS
+}
+
+// Active is a recorded global or project activation.
+type Active struct {
+	Level, Project  string
+	Profiles, Packs []string
+	Files           []string // absolute paths
+}
+
 // ActivationRequest is a composed activation of installed packs at one level.
 type ActivationRequest struct {
 	Level       string // "global", "project" or "session"
@@ -45,11 +67,27 @@ type ActivationRequest struct {
 	Deny        []string
 	ShellAllow  []string
 	SessionName string
+
+	HomeFS fs.FS // read-only view rooted at Scope.Home
+	// Folders goes from the session's folder, or the project, up to the
+	// repository root; it is empty for a global activation.
+	Folders             []Folder
+	Above               []Active // every other global and project activation of the harness
+	Args                []string // the user's own arguments to a session
+	ReplaceInstructions bool
+	Getenv              func(string) string
 }
 
 // Harness turns a request into a plan.
 type Harness interface {
 	Name() string
+	Traits() Traits
+	// ActivationOwner is the manifest record of an activation at the global or
+	// project level.
+	ActivationOwner(level string) string
+	// SessionDir is the folder the session will work in, read from the user's
+	// own arguments, else cwd.
+	SessionDir(args []string, cwd string) (string, error)
 	Root(s plan.Scope) string
 	Render(c *catalog.Catalog, req Request) (plan.Plan, error)
 	// RenderPack installs one pack without switching it on.
@@ -59,9 +97,10 @@ type Harness interface {
 	Registration(pack, home string) (plan.Plan, bool)
 	// RenderActivation switches installed packs on at one level.
 	RenderActivation(c *catalog.Catalog, req ActivationRequest) (plan.Plan, error)
-	// SessionArgs is what a session plan adds to the harness command line. args
-	// are the user's own arguments; it refuses those that would undo the plan.
-	SessionArgs(p plan.Plan, args []string) ([]string, error)
+	// SessionArgs is the whole argument list after the command name, so an
+	// adapter can replace one of the user's arguments (req.Args). It refuses
+	// those that would undo the plan.
+	SessionArgs(p plan.Plan, req ActivationRequest) ([]string, error)
 }
 
 // Registry holds the adapters its caller gave it.

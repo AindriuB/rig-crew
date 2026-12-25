@@ -29,6 +29,8 @@ type deps struct {
 	// Cwd and Stdin are the process's own when nil.
 	Cwd   func() (string, error)
 	Stdin io.Reader
+	// Getenv is os.Getenv when nil.
+	Getenv func(string) string
 }
 
 const usage = `usage: rig-crew <command> [flags]

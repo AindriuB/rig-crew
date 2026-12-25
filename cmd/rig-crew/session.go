@@ -67,6 +67,11 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if err != nil {
 		return fail(fmt.Errorf("working directory: %w", err))
 	}
+	// First, because the adapter may name a folder that is not there.
+	dir, err := sessionFolder(h, command[1:], cwd)
+	if err != nil {
+		return fail(err)
+	}
 	c, err := loadCatalog(d, home, "")
 	if err != nil {
 		return fail(err)
@@ -75,14 +80,19 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if err != nil {
 		return fail(err)
 	}
-	a := activator{h, c, home}
+	a := activator{h, c, home, st, d.Getenv}
 	set, err := a.ready(ctx, d, st, profiles)
 	if err != nil {
 		return fail(err)
 	}
-	above := lessSpecific(st, h.Name(), cwd)
+	above := lessSpecific(st, h.Name(), dir)
 	name := fmt.Sprintf("run-%d-%s", os.Getpid(), rand.Text()[:8])
-	p, err := a.render(install.LevelSession, homeScope(home), set, packsOf(above), name)
+	req, err := a.request(install.LevelSession, homeScope(home), set, packsOf(above), name, dir)
+	if err != nil {
+		return fail(err)
+	}
+	req.Args = command[1:]
+	p, err := h.RenderActivation(c, req)
 	if err != nil {
 		return fail(err)
 	}
@@ -90,12 +100,11 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
 	}
 
-	added, err := h.SessionArgs(p, command[1:])
+	rest, err := h.SessionArgs(p, req)
 	if err != nil {
 		return fail(err)
 	}
-	argv := append([]string{command[0]}, added...)
-	argv = append(argv, command[1:]...)
+	argv := append([]string{command[0]}, rest...)
 	if *dryRun {
 		if _, err := install.Apply(ctx, p, install.Options{DryRun: true}); err != nil {
 			return fail(err)

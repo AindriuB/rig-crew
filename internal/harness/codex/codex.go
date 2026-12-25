@@ -18,6 +18,18 @@ func New() *Harness                       { return &Harness{} }
 func (*Harness) Name() string             { return "codex" }
 func (*Harness) Root(s plan.Scope) string { return filepath.Join(s.Base, ".agents") }
 
+// Traits: denies are not enforced, and activations copy packs into the folders
+// an old role install uses.
+func (*Harness) Traits() harness.Traits {
+	return harness.Traits{CopiesPacks: true, RoleInstallClashes: true}
+}
+
+// ActivationOwner names the harness, to stay apart from Claude's record.
+func (*Harness) ActivationOwner(level string) string { return "activation:" + level + ":codex" }
+
+// SessionDir is cwd: the arguments are not read yet.
+func (*Harness) SessionDir(_ []string, cwd string) (string, error) { return cwd, nil }
+
 // RenderPack is not supported: packs are not rendered for Codex yet.
 func (*Harness) RenderPack(*catalog.Catalog, harness.PackRequest) (plan.Plan, error) {
 	return plan.Plan{}, fmt.Errorf("codex: installing a pack is not supported: %w", errors.ErrUnsupported)
@@ -31,8 +43,10 @@ func (*Harness) RenderActivation(*catalog.Catalog, harness.ActivationRequest) (p
 	return plan.Plan{}, fmt.Errorf("codex: activating packs is not supported: %w", errors.ErrUnsupported)
 }
 
-// SessionArgs adds nothing.
-func (*Harness) SessionArgs(plan.Plan, []string) ([]string, error) { return nil, nil }
+// SessionArgs passes the user's arguments on.
+func (*Harness) SessionArgs(_ plan.Plan, req harness.ActivationRequest) ([]string, error) {
+	return req.Args, nil
+}
 
 func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, error) {
 	root := h.Root(req.Scope)
