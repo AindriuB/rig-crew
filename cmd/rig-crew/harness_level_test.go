@@ -242,6 +242,8 @@ func TestHarnessLevel_OffNamesTheOtherHarness(t *testing.T) {
 	w.ok(t, "use", "one", "--global", "--harness", "fake")
 	w.ok(t, "use", "one", "--project", other, "--harness", "fake")
 	names("fake is active globally; to turn it off, run: rig-crew use --off --global --harness fake", "use", "--off", "--global")
+	// a session is at no level, so nothing else is named
+	quiet("use", "--off", "--session", "gone")
 	// neither the global activation nor another project's is at this level
 	quiet("use", "--off", "--project", proj)
 
@@ -252,6 +254,14 @@ func TestHarnessLevel_OffNamesTheOtherHarness(t *testing.T) {
 	w.ok(t, "use", "--off", "--global", "--harness", "fake")
 	w.ok(t, "use", "one", "--global")
 	names("claude is active globally; to turn it off, run: rig-crew use --off --global", "use", "--off", "--global", "--harness", "fake")
+
+	// A harness name comes from a cloned project's manifest, so it cannot forge a line.
+	forgedName := "h" + forged
+	editManifest(t, proj, func(r map[string]any) {
+		r["activation:project:fake"].(map[string]any)["activation"].(map[string]any)["harness"] = forgedName
+	})
+	_, forgedErrs := w.ok(t, "use", "--off", "--project", proj)
+	noForgery(t, forgedErrs, forgedName)
 
 	// A project manifest that cannot be read does not fail a removal of nothing.
 	writeFile(t, filepath.Join(other, ownState, "manifest.json"), "{")
