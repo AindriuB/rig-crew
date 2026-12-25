@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -76,6 +77,49 @@ func errText(err error) string {
 			shown.Conflicts = append(shown.Conflicts, install.Conflict{Path: showText(c.Path), Reason: showText(c.Reason)})
 		}
 		return shown.Error()
+	case *install.WorkflowInUseError:
+		return showInUse(e)
 	}
 	return showText(err.Error())
+}
+
+// defaultHarness is the harness a command takes when --harness is not given.
+const defaultHarness = "claude"
+
+// offCommand is the command that removes one activation. name is the project
+// directory or the session name, and is not used for the global level.
+func offCommand(level, name, harnessName string) string {
+	command := "rig-crew use --off --" + level
+	if level != install.LevelGlobal {
+		command += " " + quoteArg(name)
+	}
+	if harnessName != "" && harnessName != defaultHarness {
+		command += " --harness " + quoteArg(harnessName)
+	}
+	return command
+}
+
+// showInUse says who uses a workflow file and how to free each.
+func showInUse(e *install.WorkflowInUseError) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "workflow %s is used by others, so it is not replaced and nothing is written: %s",
+		showName(strings.TrimSuffix(filepath.Base(e.Path), ".json")), showText(e.Path))
+	for _, u := range e.Users {
+		b.WriteString("\n  ")
+		switch u.Level {
+		case install.LevelGlobal:
+			fmt.Fprintf(&b, "active globally; to free it, run: %s", showCommand(offCommand(u.Level, "", u.Harness), "harness name", u.Harness))
+		case install.LevelProject:
+			fmt.Fprintf(&b, "active in project %s; to free it, run: %s",
+				showText(u.Project), showCommand(offCommand(u.Level, u.Project, u.Harness), "project path or harness", u.Project))
+		case install.LevelSession:
+			name := strings.TrimPrefix(u.Owner, "session:")
+			fmt.Fprintf(&b, "active in session %s; once that session has ended, run: %s",
+				showName(name), showCommand(offCommand(u.Level, name, u.Harness), "session name or harness", name))
+		default:
+			fmt.Fprintf(&b, "role %s is installed in %s; remove it with rig-crew uninstall --role %s, with its --harness and --global or --project",
+				showName(u.Owner), showText(u.Root), showCommand(quoteArg(u.Owner), "role name", u.Owner))
+		}
+	}
+	return b.String()
 }
