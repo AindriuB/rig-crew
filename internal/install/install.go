@@ -353,6 +353,11 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 			return Result{}, err
 		}
 	}
+	for _, d := range p.OwnDirs {
+		if err := underRoot(root, d); err != nil {
+			return Result{}, fmt.Errorf("own dir: %w", err)
+		}
+	}
 	if w := p.Workflow; w != nil {
 		if err := check(w.Path, underHome(p.Scope.Home, w.Path)); err != nil {
 			return Result{}, err
@@ -387,6 +392,9 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 		opts.afterManifestRead()
 	}
 	ts := []target{{path: mp, base: base}}
+	for _, d := range p.OwnDirs {
+		ts = append(ts, target{path: d, base: root, dir: true})
+	}
 	for _, f := range p.Files {
 		ts = append(ts, target{path: f.Path, base: root})
 	}
@@ -731,6 +739,15 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 	}
 	nr := &roleRec{Files: map[string]string{}}
 
+	// A folder is ours only when this owner's record has a file under it.
+	for _, d := range p.OwnDirs {
+		cur := c.get(d)
+		prefix := relSlash(root, d) + "/"
+		recorded := slices.ContainsFunc(sortedKeys(old.Files), func(rel string) bool { return strings.HasPrefix(rel, prefix) })
+		if cur.exists && !(cur.dir && recorded) {
+			c.conflict(d, "is already there and rig-crew did not make it; move it away, then run again")
+		}
+	}
 	inPlan := map[string]bool{}
 	for _, f := range p.Files {
 		rel := relSlash(root, f.Path)
