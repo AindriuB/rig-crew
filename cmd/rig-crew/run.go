@@ -346,6 +346,11 @@ func runRole(ctx context.Context, name string, args []string, stdout, stderr io.
 		}
 		return printResult(stdout, stderr, *f.json, res, plan.Plan{})
 	}
+	if name == "install" {
+		if err := checkNoActivation(h, scope); err != nil {
+			return fail(err)
+		}
+	}
 
 	c, err := loadCatalog(d, scope.Home, *f.from)
 	if err != nil {

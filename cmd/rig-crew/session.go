@@ -80,6 +80,9 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if err != nil {
 		return fail(err)
 	}
+	if err := checkNoOldRole(h, home, pathsOf(foldersFrom(st, dir))); err != nil {
+		return fail(err)
+	}
 	a := activator{h, c, home, st, d.Getenv}
 	set, err := a.ready(ctx, d, st, profiles)
 	if err != nil {

@@ -499,6 +499,13 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if err != nil {
 			return fail(err)
 		}
+		var folders []string
+		if project != "" {
+			folders = []string{project}
+		}
+		if err := checkNoOldRole(h, home, folders); err != nil {
+			return fail(err)
+		}
 		a := activator{h, c, home, st, d.Getenv}
 		composed, err := a.ready(ctx, d, st, profiles)
 		if err != nil {
