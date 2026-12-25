@@ -50,15 +50,26 @@ type activator struct {
 	h    harness.Harness
 	c    *catalog.Catalog
 	home string
+	st   install.State
+	// getenv is os.Getenv when nil.
+	getenv func(string) string
 }
 
 func homeScope(home string) plan.Scope { return plan.Scope{Global: true, Base: home, Home: home} }
 
-// render turns a set into a plan. off may name packs of the set, which stay on.
-func (a activator) render(level string, scope plan.Scope, set activate.Set, off []string, session string) (plan.Plan, error) {
+// request asks for set at one level. off may name packs of the set, which stay
+// on. dir is the folder a session works in, or the project; "" when global.
+func (a activator) request(level string, scope plan.Scope, set activate.Set, off []string, session, dir string) (harness.ActivationRequest, error) {
 	req := harness.ActivationRequest{
 		Level: level, Scope: scope, Profiles: set.Profiles, Packs: set.Packs, Actor: set.Actor,
 		Allow: set.Allow, Deny: set.Deny, ShellAllow: set.ShellAllow, SessionName: session,
+		HomeFS: os.DirFS(a.home), Above: activeBeside(a.st, a.h.Name(), level, dir), Getenv: a.getenv,
+	}
+	if req.Getenv == nil {
+		req.Getenv = os.Getenv
+	}
+	if dir != "" {
+		req.Folders = foldersFrom(a.st, dir)
 	}
 	for _, n := range off {
 		if !slices.Contains(packNames(set), n) && !slices.Contains(req.Off, n) {
@@ -68,11 +79,11 @@ func (a activator) render(level string, scope plan.Scope, set activate.Set, off 
 	if set.Workflow != "" {
 		wf, err := a.c.Workflow(set.Workflow)
 		if err != nil {
-			return plan.Plan{}, err
+			return req, err
 		}
 		req.Workflow = wf
 	}
-	return a.h.RenderActivation(a.c, req)
+	return req, nil
 }
 
 func packNames(set activate.Set) []string {
@@ -201,7 +212,7 @@ func outdatedProjects(ctx context.Context, d deps, home string, st install.State
 		}
 		changed, err := false, loadErr
 		if err == nil {
-			changed, err = wouldChange(ctx, d, c, home, a, off)
+			changed, err = wouldChange(ctx, d, c, home, st, a, off)
 		}
 		o := outdatedOut{Project: a.Project, Profiles: a.Profiles}
 		switch {
@@ -217,7 +228,7 @@ func outdatedProjects(ctx context.Context, d deps, home string, st install.State
 	return out
 }
 
-func wouldChange(ctx context.Context, d deps, c *catalog.Catalog, home string, a install.ActivationState, off []string) (bool, error) {
+func wouldChange(ctx context.Context, d deps, c *catalog.Catalog, home string, st install.State, a install.ActivationState, off []string) (bool, error) {
 	h, err := d.Registry.Lookup(a.Harness)
 	if err != nil {
 		return false, err
@@ -226,7 +237,12 @@ func wouldChange(ctx context.Context, d deps, c *catalog.Catalog, home string, a
 	if err != nil {
 		return false, err
 	}
-	p, err := activator{h, c, home}.render(install.LevelProject, plan.Scope{Base: a.Project, Home: home}, set, off, "")
+	v := activator{h, c, home, st, d.Getenv}
+	req, err := v.request(install.LevelProject, plan.Scope{Base: a.Project, Home: home}, set, off, "", a.Project)
+	if err != nil {
+		return false, err
+	}
+	p, err := h.RenderActivation(c, req)
 	if err != nil {
 		return false, err
 	}
@@ -247,12 +263,16 @@ func quoteArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func isRelative(path string) bool {
+	return !filepath.IsAbs(path) && filepath.VolumeName(path) == "" && !strings.HasPrefix(filepath.ToSlash(path), "/")
+}
+
 // realDir is the absolute path of an existing path with its symlinks followed,
 // so that two spellings of a project name it once.
 func realDir(path string) (string, error) {
 	// Links are followed before any cleaning, which would drop "link/..". A
 	// relative path is joined by hand to the real working directory for that.
-	if !filepath.IsAbs(path) && filepath.VolumeName(path) == "" && !strings.HasPrefix(filepath.ToSlash(path), "/") {
+	if isRelative(path) {
 		wd, err := os.Getwd()
 		if err != nil {
 			return "", err
@@ -295,14 +315,19 @@ func projectDir(name, arg, home string, stderr io.Writer) (string, bool) {
 	return recordedAs(dir, home), true
 }
 
-// recordedAs is the spelling a project was activated under, because a
-// case-insensitive disk takes more than one.
+// recordedAs is spelledIn over the state under home.
 func recordedAs(dir, home string) string {
 	st, err := install.ReadState(home, "")
 	if err != nil {
 		return dir // the command's own read reports it
 	}
-	known := st.Stale
+	return spelledIn(st, dir)
+}
+
+// spelledIn is the spelling a project was activated under, because a
+// case-insensitive disk takes more than one.
+func spelledIn(st install.State, dir string) string {
+	known := slices.Clone(st.Stale)
 	for _, a := range activations(st) {
 		if a.Level == install.LevelProject {
 			known = append(known, a.Project)
@@ -398,7 +423,7 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if err != nil {
 			return fail(err)
 		}
-		a := activator{h, c, home}
+		a := activator{h, c, home, st, d.Getenv}
 		composed, err := a.ready(ctx, d, st, profiles)
 		if err != nil {
 			return fail(err)
@@ -407,7 +432,11 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if project != "" {
 			level, scope, above = install.LevelProject, plan.Scope{Base: project, Home: home}, lessSpecific(st, h.Name(), "")
 		}
-		p, err := a.render(level, scope, composed, packsOf(above), "")
+		req, err := a.request(level, scope, composed, packsOf(above), "", project)
+		if err != nil {
+			return fail(err)
+		}
+		p, err := h.RenderActivation(c, req)
 		if err != nil {
 			return fail(err)
 		}

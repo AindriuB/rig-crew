@@ -345,7 +345,7 @@ func TestRenderActivation_Levels(t *testing.T) {
 		if p.Workflow == nil {
 			t.Error("no workflow")
 		}
-		if got, err := claude.New().SessionArgs(p, nil); err != nil || !reflect.DeepEqual(got, []string{"--settings", file1}) {
+		if got, err := claude.New().SessionArgs(p, harness.ActivationRequest{}); err != nil || !reflect.DeepEqual(got, []string{"--settings", file1}) {
 			t.Errorf("args %q err %v", got, err)
 		}
 	})
@@ -405,7 +405,7 @@ func TestSessionArgs_NotASessionPlan(t *testing.T) {
 	if len(p.Files) != 1 {
 		t.Fatalf("files %v", paths(p))
 	}
-	if got, err := claude.New().SessionArgs(p, nil); err != nil || got != nil {
+	if got, err := claude.New().SessionArgs(p, harness.ActivationRequest{}); err != nil || got != nil {
 		t.Errorf("args %q err %v", got, err)
 	}
 }
@@ -431,11 +431,11 @@ func TestSessionArgs_RefusesASecondSettings(t *testing.T) {
 		{"setting sources", session, []string{"--setting-sources", "user"}, false},
 		{"not a session plan", global, []string{"--settings", secret}, false},
 	} {
-		got, err := claude.New().SessionArgs(tc.p, tc.args)
+		got, err := claude.New().SessionArgs(tc.p, harness.ActivationRequest{Args: tc.args})
 		if !tc.refused {
-			var want []string
+			want := tc.args
 			if tc.p.Activation == session.Activation {
-				want = []string{"--settings", session.Files[0].Path}
+				want = append([]string{"--settings", session.Files[0].Path}, tc.args...)
 			}
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("%s: args %q err %v", tc.name, got, err)
@@ -455,6 +455,20 @@ func TestSessionArgs_RefusesASecondSettings(t *testing.T) {
 		if strings.Contains(msg, secret) {
 			t.Errorf("%s: error holds the value: %q", tc.name, msg)
 		}
+	}
+}
+
+func TestRenderActivation_ReportsUnusedReplaceInstructions(t *testing.T) {
+	c := fixture(t, nil)
+	req := activation(t, c, "session")
+	before := activate(t, c, req)
+	req.ReplaceInstructions = true
+	p := activate(t, c, req)
+	if len(p.Reports) != 1 || p.Reports[0].Code != "replace-instructions-unused" {
+		t.Fatalf("reports %+v", p.Reports)
+	}
+	if !reflect.DeepEqual(p.Files, before.Files) {
+		t.Error("the flag changed the session file")
 	}
 }
 
