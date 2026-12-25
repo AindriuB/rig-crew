@@ -422,6 +422,7 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 	}
 	if w := p.Workflow; w != nil {
 		ts = append(ts, wfTargets(p.Scope.Home, w.Path)...)
+		ts = append(ts, recordTargets(p.Scope.Home, w.Path)...)
 		j.wfDirs = append(j.wfDirs, filepath.Dir(w.Path))
 	}
 	j.targets = ts
@@ -507,6 +508,7 @@ type wfEditor struct {
 	root, role string
 	mans       map[string]*wfManifest // by directory; nil when unreadable
 	dirty      map[string]bool        // directories a drop or add changed
+	inUse      *WorkflowInUseError    // why add refused to replace a file
 }
 
 func (w *wfEditor) man(dir string) *wfManifest {
@@ -566,7 +568,8 @@ func (w *wfEditor) drop(path string) {
 }
 
 // add makes the workflow file exist and records this role's reference to it.
-func (w *wfEditor) add(wf *plan.WorkflowFile) {
+// home and v2 are the plan's: they decide who else stops an update.
+func (w *wfEditor) add(wf *plan.WorkflowFile, home string, v2 bool) {
 	dir, name := filepath.Dir(wf.Path), filepath.Base(wf.Path)
 	wm := w.man(dir)
 	if wm == nil {
@@ -586,6 +589,10 @@ func (w *wfEditor) add(wf *plan.WorkflowFile) {
 	case bytesEq(cur.data, wf.Data):
 		kind = KindAdopt
 	case own:
+		if users := w.inUseBy(wm, name, home, v2); len(users) > 0 {
+			w.inUse = &WorkflowInUseError{Path: wf.Path, Users: users}
+			return
+		}
 		kind = KindUpdate
 	default:
 		w.conflict(wf.Path, "workflow file exists and differs")
@@ -837,7 +844,7 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 		}
 	}
 	if p.Workflow != nil {
-		w.add(p.Workflow)
+		w.add(p.Workflow, p.Scope.Home, v2)
 		nr.Workflow, nr.Home = p.Workflow.Path, p.Scope.Home
 	}
 	w.flush()
@@ -859,6 +866,9 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 
 	if len(c.conflicts) > 0 {
 		return nil, conflictsErr(c.conflicts)
+	}
+	if w.inUse != nil {
+		return nil, w.inUse
 	}
 	if nb := encodeManifest(man); !snap[mpath].exists || !bytesEq(nb, snap[mpath].data) {
 		out.ops = append(out.ops, op{path: mpath, data: nb})
