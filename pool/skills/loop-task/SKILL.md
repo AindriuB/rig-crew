@@ -9,7 +9,12 @@ rig. Use `pick` first if you have no task yet.
 
 ## Steps
 
-1. Run `rig task show <task> --json` for the state and branch. If
+1. Run `rig task show <task> --json` for the state and branch. If the state is
+   `intake`, do not start work or create a worktree. Tell the user the item is
+   still in intake, name what is missing from the brief if that output makes it
+   obvious, such as no acceptance criteria or no `Owns`, and ask whether to move
+   it to `planned`. Only on a yes, run `rig task move <task> planned --actor developer`
+   and go on as for `planned`, even if fields are empty. Otherwise stop. If
    the state is `planned` or `changes`, run `rig task move <task> implementing --actor developer`.
 2. Implement. Hand the work to the `implementer` agent, or do it yourself with
    the `test-driven-development` skill. Work only inside `Owns`, in the
