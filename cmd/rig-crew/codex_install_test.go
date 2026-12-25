@@ -16,6 +16,8 @@ func newCodexEnv(t *testing.T) *env {
 	t.Helper()
 	e := newEnv(t)
 	t.Setenv("HOME", e.home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
 	e.fake = rigcli.NewFake()
 	e.fake.On([]string{"rig", "version"}, rigcli.Output{Stdout: []byte("1.1.0\n")}, nil)
 	return e
