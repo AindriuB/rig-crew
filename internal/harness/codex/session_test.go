@@ -262,7 +262,11 @@ func TestCodexSession_TOMLText(t *testing.T) {
 	req := session(t, []model.Pack{capA}, capability("a", "s"))
 	steer(req, "a", text)
 	req.Actor = text
-	req.Above = []harness.Active{copies("global", home, `q"uo\te`)}
+	skill := `q"uo\te`
+	if filepath.Separator == '\\' {
+		skill = `q"uote` // a backslash separates path parts here
+	}
+	req.Above = []harness.Active{copies("global", home, skill)}
 	args := sessionArgs(t, req)
 	got, _ := setting(args, "developer_instructions")
 	if decode(t, got) != text {
@@ -274,7 +278,7 @@ func TestCodexSession_TOMLText(t *testing.T) {
 	if !ok || !ok2 || decode(t, value) != text {
 		t.Errorf("env %q", env)
 	}
-	if got := off(t, args); !slices.Equal(got, []string{skillAt(home, `q"uo\te`)}) {
+	if got := off(t, args); !slices.Equal(got, []string{skillAt(home, skill)}) {
 		t.Errorf("off %q", got)
 	}
 }
