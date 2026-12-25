@@ -30,11 +30,6 @@ func (*Harness) ActivationOwner(level string) string { return "activation:" + le
 // SessionDir is cwd: the arguments are not read yet.
 func (*Harness) SessionDir(_ []string, cwd string) (string, error) { return cwd, nil }
 
-// RenderPack is not supported: packs are not rendered for Codex yet.
-func (*Harness) RenderPack(*catalog.Catalog, harness.PackRequest) (plan.Plan, error) {
-	return plan.Plan{}, fmt.Errorf("codex: installing a pack is not supported: %w", errors.ErrUnsupported)
-}
-
 // Registration reports that Codex registers nothing.
 func (*Harness) Registration(string, string) (plan.Plan, bool) { return plan.Plan{}, false }
 
@@ -66,12 +61,8 @@ func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, er
 	}
 	wfPath := filepath.Join(req.Scope.Home, ".rig", "workflows", req.Workflow.Name+".json")
 	name := "rig-crew-" + role.Name
-	entry := fmt.Sprintf("---\nname: %s\ndescription: %q\n---\n\n"+
-		"Use this role only for planning. Before Rig commands in each shell invocation, set "+
-		"RIG_ACTOR=%q and RIG_WORKFLOW=\"$HOME/.rig/workflows/%s.json\". "+
-		"Use the same environment for delegated skill steps; do not assume an earlier shell export persists.\n\n%s",
-		name, role.Description, role.Actor, req.Workflow.Name, role.AlwaysSteering())
-	p.Files = append(p.Files, plan.File{Path: filepath.Join(root, "skills", name, "SKILL.md"), Data: []byte(entry)})
+	entry := entrySkill(role, req.Workflow.Name)
+	p.Files = append(p.Files, plan.File{Path: filepath.Join(root, "skills", name, "SKILL.md"), Data: entry})
 	sort.Slice(p.Files, func(i, j int) bool { return p.Files[i].Path < p.Files[j].Path })
 	p.Workflow = &plan.WorkflowFile{Name: req.Workflow.Name, Path: wfPath, Data: req.Workflow.Data}
 	p.Exports = []plan.EnvVar{{Name: "RIG_WORKFLOW", Value: wfPath}, {Name: "RIG_ACTOR", Value: role.Actor}}
