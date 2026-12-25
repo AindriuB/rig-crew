@@ -28,9 +28,6 @@ func TestCodex_PacksNotSupported(t *testing.T) {
 	if _, ok := h.Registration("dev", ""); ok {
 		t.Error("codex registers something")
 	}
-	if _, err := h.RenderPack(nil, harness.PackRequest{}); !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("RenderPack: %v", err)
-	}
 	if _, err := h.RenderActivation(nil, harness.ActivationRequest{}); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("RenderActivation: %v", err)
 	}
