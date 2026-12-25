@@ -329,3 +329,14 @@ func TestCodexActivation_WritesTheMark(t *testing.T) {
 		}
 	}
 }
+
+// A path that cannot be written to Codex would leave its skill on.
+func TestCodexSession_PathThatCannotBeWritten(t *testing.T) {
+	req := session(t, []model.Pack{capA}, capability("a", "s"))
+	bad := filepath.FromSlash("/work/\xff")
+	req.Folders = []harness.Folder{{Path: bad}}
+	req.Above = []harness.Active{recorded("project", bad, "other/SKILL.md")}
+	p := activation(t, req)
+	_, err := codex.New().SessionArgs(p, req)
+	wantWords(t, err, "cannot switch off", "UTF-8")
+}
