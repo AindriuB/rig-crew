@@ -393,7 +393,8 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 	}
 	ts := []target{{path: mp, base: base}}
 	for _, d := range p.OwnDirs {
-		ts = append(ts, target{path: d, base: root, dir: true})
+		ours := old.Roles[role] != nil && hasFileUnder(old.Roles[role], root, d)
+		ts = append(ts, target{path: d, base: root, dir: true, ours: ours})
 	}
 	for _, f := range p.Files {
 		ts = append(ts, target{path: f.Path, base: root})
@@ -701,6 +702,12 @@ func sortedKeys[V any](m map[string]V) []string {
 	return out
 }
 
+// hasFileUnder reports whether r records a file under the folder d.
+func hasFileUnder(r *roleRec, root, d string) bool {
+	prefix := relSlash(root, d) + "/"
+	return slices.ContainsFunc(sortedKeys(r.Files), func(rel string) bool { return strings.HasPrefix(rel, prefix) })
+}
+
 func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, error) {
 	v2 := p.StateDir != ""
 	role := p.Role
@@ -742,9 +749,8 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 	// A folder is ours only when this owner's record has a file under it.
 	for _, d := range p.OwnDirs {
 		cur := c.get(d)
-		prefix := relSlash(root, d) + "/"
-		recorded := slices.ContainsFunc(sortedKeys(old.Files), func(rel string) bool { return strings.HasPrefix(rel, prefix) })
-		if cur.exists && !(cur.dir && recorded) {
+		// cur.dir is false if the record read before the snapshot had nothing there.
+		if cur.exists && !(cur.dir && hasFileUnder(old, root, d)) {
 			c.conflict(d, "is already there and rig-crew did not make it; move it away, then run again")
 		}
 	}

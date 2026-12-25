@@ -16,7 +16,7 @@ import (
 type fstate struct {
 	exists bool
 	data   []byte
-	dir    bool // folder targets only: a real folder, not a file or a link
+	dir    bool // folder targets only: a real folder, and ours by the record
 }
 
 type snapshot map[string]fstate
@@ -27,6 +27,7 @@ type target struct {
 	path, base string
 	skipBase   bool
 	dir        bool // a folder: only its presence and kind are read
+	ours       bool // folder targets only: the owner's record has a file under it
 }
 
 type op struct {
@@ -72,13 +73,14 @@ func isUnder(dirs []string, p string) bool {
 }
 
 // readDirs records the folder targets, parents first, and returns those that
-// are there as a file or a link. The caller reads nothing below one.
+// are there and will be refused. The caller reads no file below one.
 func readDirs(s snapshot, ts []target) ([]string, error) {
 	dirs := slices.DeleteFunc(slices.Clone(ts), func(t target) bool { return !t.dir })
 	slices.SortFunc(dirs, func(a, b target) int { return strings.Compare(a.path, b.path) })
-	var blocked []string
+	// opaque are the files and links: not even a folder below one is looked at.
+	var blocked, opaque []string
 	for _, t := range dirs {
-		if isUnder(blocked, t.path) {
+		if isUnder(opaque, t.path) {
 			s[t.path] = fstate{}
 			continue
 		}
@@ -93,8 +95,11 @@ func readDirs(s snapshot, ts []target) ([]string, error) {
 			return nil, fmt.Errorf("checking %s: %w", t.path, err)
 		default:
 			real := fi.IsDir() && fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0
-			s[t.path] = fstate{exists: true, dir: real}
+			s[t.path] = fstate{exists: true, dir: real && t.ours}
 			if !real {
+				opaque = append(opaque, t.path)
+			}
+			if !real || !t.ours {
 				blocked = append(blocked, t.path)
 			}
 		}

@@ -40,6 +40,21 @@ func (e env) link(target, rel string) {
 	}
 }
 
+// inside puts something at skills/a/SKILL.md that fails a read of that path.
+var inside = map[string]func(e env){
+	"a linked file":                       func(e env) { e.link(filepath.Join(e.t.TempDir(), "x"), "skills/a/SKILL.md") },
+	"a directory where a file is planned": func(e env) { e.mkdir("skills/a/SKILL.md") },
+	"an unreadable file": func(e env) {
+		e.write(e.p("skills/a/SKILL.md"), "mine")
+		if err := os.Chmod(e.p("skills/a/SKILL.md"), 0); err != nil {
+			e.t.Fatal(err)
+		}
+		if _, err := os.ReadFile(e.p("skills/a/SKILL.md")); err == nil {
+			e.t.Skip("cannot make a file unreadable here")
+		}
+	},
+}
+
 // ownRefused applies p, dry and for real, and asserts both name exactly the
 // folders in want as not made by rig-crew and leave the disk alone.
 func (e env) ownRefused(p plan.Plan, want ...string) {
@@ -97,6 +112,33 @@ func TestApply_OwnDirsTable(t *testing.T) {
 		e := newEnv(t)
 		e.write(e.p("skills"), "mine")
 		e.ownRefused(e.owned(files, "skills/a", "skills"), "skills")
+	})
+	for name, put := range inside {
+		t.Run("whatever is inside: "+name, func(t *testing.T) {
+			e := newEnv(t)
+			put(e)
+			e.mkdir("skills/b")
+			two := map[string]string{"skills/a/SKILL.md": "A", "skills/b/SKILL.md": "B"}
+			e.ownRefused(e.owned(two, "skills/a", "skills/b"), "skills/a", "skills/b")
+		})
+	}
+	t.Run("a folder inside a refused folder is named too", func(t *testing.T) {
+		e := newEnv(t)
+		e.mkdir("skills/a")
+		e.ownRefused(e.owned(files, "skills/a", "skills"), "skills", "skills/a")
+	})
+	t.Run("a linked file in a recorded folder is still a link error", func(t *testing.T) {
+		e := newEnv(t)
+		e.applyTwice(e.owned(files, "skills/a"))
+		if err := os.Remove(e.p("skills/a/SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+		e.link(filepath.Join(t.TempDir(), "x"), "skills/a/SKILL.md")
+		_, err := Apply(context.Background(), e.owned(files, "skills/a"), Options{})
+		var se *SymlinkError
+		if !errors.As(err, &se) {
+			t.Fatalf("got %v", err)
+		}
 	})
 	t.Run("a link is refused", func(t *testing.T) {
 		e := newEnv(t)
@@ -158,9 +200,9 @@ func TestApply_OwnDirIdenticalFolderRefused(t *testing.T) {
 }
 
 func TestApply_OwnDirAppearsBeforeTheLock(t *testing.T) {
-	// stops runs p with change made under the lock, and asserts the folder is
-	// named and the run left nothing of its own.
-	stops := func(e env, p plan.Plan, change func()) {
+	// stops runs p with change made under the lock, and asserts the folders
+	// (skills/a unless given) are named and the run left nothing of its own.
+	stops := func(e env, p plan.Plan, change func(), folders ...string) {
 		e.t.Helper()
 		var want map[string]string
 		_, err := Apply(context.Background(), p, Options{beforeRecheck: func() {
@@ -172,7 +214,14 @@ func TestApply_OwnDirAppearsBeforeTheLock(t *testing.T) {
 		if !errors.As(err, &ce) {
 			e.t.Fatalf("want ConflictError, got %v", err)
 		}
-		if got := conflictPaths(e.t, err); !reflect.DeepEqual(got, []string{e.p("skills/a")}) {
+		if len(folders) == 0 {
+			folders = []string{"skills/a"}
+		}
+		var paths []string
+		for _, f := range folders {
+			paths = append(paths, e.p(f))
+		}
+		if got := conflictPaths(e.t, err); !reflect.DeepEqual(got, paths) {
 			e.t.Fatalf("conflicts %v", got)
 		}
 		if got := e.treeAll(); !reflect.DeepEqual(want, got) {
@@ -187,6 +236,17 @@ func TestApply_OwnDirAppearsBeforeTheLock(t *testing.T) {
 		e.applyTwice(e.v2("pack-b", map[string]string{"b.md": "B"}))
 		stops(e, e.owned(files, "skills/a"), func() { e.mkdir("skills/a") })
 	})
+	for name, put := range inside {
+		t.Run("folders appear holding "+name, func(t *testing.T) {
+			e := newEnv(t)
+			e.applyTwice(e.v2("pack-b", map[string]string{"b.md": "B"}))
+			two := map[string]string{"skills/a/SKILL.md": "A", "skills/b/SKILL.md": "B"}
+			stops(e, e.owned(two, "skills/a", "skills/b"), func() {
+				put(e)
+				e.mkdir("skills/b")
+			}, "skills/a", "skills/b")
+		})
+	}
 	t.Run("our folder becomes a link", func(t *testing.T) {
 		e := newEnv(t)
 		e.applyTwice(e.owned(files, "skills/a"))
