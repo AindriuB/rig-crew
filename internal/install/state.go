@@ -119,6 +119,9 @@ type ActivationState struct {
 	Project string
 	plan.Activation
 	Files []string // absolute paths the record lists
+	// Unplaced is set when some recorded files could not be placed in Files.
+	Unplaced bool
+	Home     string // the home the record was made under, if recorded
 }
 
 // State is what the v2 manifests record.
@@ -156,7 +159,8 @@ func ReadState(home, project string) (State, error) {
 				st.Packs = append(st.Packs, PackState{Owner: name, Harness: r.Harness, Scope: scope, Project: proj})
 			}
 			if r.Activation != nil {
-				st.Activations = append(st.Activations, ActivationState{Owner: name, Scope: scope, Project: proj, Activation: plan.Activation{Harness: r.Activation.Harness, Level: r.Activation.Level, Profiles: r.Activation.Profiles, Packs: r.Activation.Packs}, Files: recordedFiles(r, sd)})
+				files := recordedFiles(r, sd)
+				st.Activations = append(st.Activations, ActivationState{Owner: name, Scope: scope, Project: proj, Activation: plan.Activation{Harness: r.Activation.Harness, Level: r.Activation.Level, Profiles: r.Activation.Profiles, Packs: r.Activation.Packs}, Files: files, Unplaced: len(files) < len(r.Files), Home: r.Home})
 			}
 		}
 	}

@@ -22,9 +22,9 @@ type staleCopier interface {
 	StaleCopies(harness.ActivationRequest) ([]plan.File, error)
 }
 
-// checkFresh refuses a session in dir where a pack of req is not active, or a
-// copy the harness will use is out of date or edited. It is for a harness whose
-// activations copy the packs.
+// checkFresh refuses a session in dir where the recorded files of an activation
+// cannot be placed, a pack of req is not active, or a copy the harness will use
+// is out of date or edited. It is for a harness whose activations copy the packs.
 func checkFresh(ctx context.Context, d deps, c *catalog.Catalog, home string, st install.State,
 	h harness.Harness, req harness.ActivationRequest, dir string) error {
 	// The activations searched from dir, nearest first and the global one last.
@@ -50,6 +50,13 @@ func checkFresh(ctx context.Context, d deps, c *catalog.Catalog, home string, st
 		levels = append(levels, l)
 	}
 	slices.SortStableFunc(levels, func(a, b level) int { return cmp.Compare(a.rank, b.rank) })
+
+	// Before the rest: the skills of files that cannot be placed stay on.
+	for _, l := range levels {
+		if l.Unplaced {
+			return unplaced(l.ActivationState, home)
+		}
+	}
 
 	var missing []string
 	for _, p := range req.Packs {
@@ -117,6 +124,17 @@ func checkFresh(ctx context.Context, d deps, c *catalog.Catalog, home string, st
 	}
 	// No level holds it, so nothing is known to refresh it.
 	return fmt.Errorf("the active copy %s differs from the installed pack", stale[0].Path)
+}
+
+// unplaced is the refusal for a, some of whose recorded files cannot be placed.
+func unplaced(a install.ActivationState, home string) error {
+	which, folder := "made globally", home
+	if a.Level == install.LevelProject {
+		which, folder = "in "+showText(a.Project), a.Project
+	} else if a.Home != "" && a.Home != home {
+		return ownLines(fmt.Sprintf("the files of the activation made globally were recorded under a different home path, so rig-crew cannot switch its skills off\nthat home is %s\nrun with the home folder that use ran with", showText(a.Home)))
+	}
+	return ownLines(fmt.Sprintf("some files rig-crew recorded for the activation %s lie outside %s, so it cannot switch off its skills", which, showText(folder)))
 }
 
 // dryUse is the plan of use at the level of a with profiles, if use would accept it.

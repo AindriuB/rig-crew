@@ -67,7 +67,9 @@ func (c *codexRun) stopped(t *testing.T, cwd, profile string, words []string, us
 	dir := fakeHarness(t, "exit:0")
 	var errs string
 	for _, flags := range [][]string{replace, append([]string{"--dry-run"}, replace...)} {
-		before := snapshot(t, c.home, c.proj)
+		// The real home, because snapshot cannot read a link to a folder.
+		home := realPath(t, c.home)
+		before := snapshot(t, home, c.proj)
 		code, out, got := c.session(cwd, profile, flags, user...)
 		errs = got
 		if code != 1 {
@@ -78,7 +80,7 @@ func (c *codexRun) stopped(t *testing.T, cwd, profile string, words []string, us
 				t.Fatalf("%q: stderr lacks %q: %q", user, w, errs)
 			}
 		}
-		if len(children(t, dir)) != 0 || !reflect.DeepEqual(before, snapshot(t, c.home, c.proj)) {
+		if len(children(t, dir)) != 0 || !reflect.DeepEqual(before, snapshot(t, home, c.proj)) {
 			t.Fatalf("%q: started or wrote", user)
 		}
 	}
@@ -287,6 +289,49 @@ func (c *codexRun) refuses(t *testing.T, profile string, commands []string, word
 func (c *codexRun) follow(t *testing.T, errs string) {
 	t.Helper()
 	c.ok(t, shellWords(printed(errs)[0])[1:]...)
+}
+
+// record edits, in base's manifest, the records of the harness's activations.
+func (c *codexRun) record(t *testing.T, base, harnessName string, edit func(rec map[string]any)) {
+	t.Helper()
+	path := filepath.Join(base, ownState, "manifest.json")
+	var m map[string]any
+	if err := json.Unmarshal([]byte(readFile(t, path)), &m); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, v := range m["owners"].(map[string]any) {
+		rec := v.(map[string]any)
+		if a, ok := rec["activation"].(map[string]any); ok && a["harness"] == harnessName {
+			edit(rec)
+			found = true
+		}
+	}
+	b, err := json.Marshal(m)
+	if err != nil || !found {
+		t.Fatalf("no %s activation in %s: %v", harnessName, path, err)
+	}
+	writeFile(t, path, string(b))
+}
+
+// movedHome makes a record one made under another home folder.
+func movedHome(home string) func(map[string]any) {
+	return func(rec map[string]any) {
+		rec["home"], rec["root"] = home, filepath.Join(home, ".agents")
+	}
+}
+
+// badPath adds a file that cannot be placed to a record's good ones.
+func badPath(rec map[string]any) {
+	rec["files"].(map[string]any)["../out"] = "x"
+}
+
+// noHomeAdvice checks a refusal that must not speak of the home folder.
+func noHomeAdvice(t *testing.T, errs string) {
+	t.Helper()
+	if strings.Contains(errs, "home path") || strings.Contains(errs, "home folder") {
+		t.Fatalf("home advice: %s", errs)
+	}
 }
 
 // noStale is the Codex adapter without StaleCopies.
@@ -523,6 +568,55 @@ func TestCodexRun_FreshnessCases(t *testing.T) {
 			c.install(t, discover, "one")
 			c.follow(t, c.refuses(t, "one", []string{use("one", c.repo)}, "out of date", "replaces profiles two"))
 			c.started(t, c.repo, "one")
+		}},
+		{"28 home given as a link", func(t *testing.T) {
+			c := newCodexRun(t)
+			c.activate(t, "tech-lead", g)
+			c.activate(t, "product-owner", c.repo)
+			home := c.home
+			link := filepath.Join(t.TempDir(), "home")
+			c.symlink(t, home, link)
+			c.home = link
+			c.refuses(t, "product-owner", nil, "globally", "different home path", showText(home), "home folder")
+			c.home = home
+			c.started(t, c.repo, "product-owner")
+		}},
+		{"29 record made under another home", func(t *testing.T) {
+			c := levels(t, "two", "one")
+			other := t.TempDir()
+			c.record(t, c.home, "codex", movedHome(other))
+			c.refuses(t, "one", nil, "globally", "different home path", showText(other), "home folder")
+		}},
+		{"30 project files outside the project", func(t *testing.T) {
+			c, _ := active(t, "one", true)
+			c.record(t, c.repo, "codex", movedHome(t.TempDir()))
+			// Session two is not active anywhere: this reason comes first.
+			for _, profile := range []string{"one", "two"} {
+				noHomeAdvice(t, c.refuses(t, profile, nil, "lie outside "+showText(c.repo)))
+			}
+		}},
+		{"31 one global file cannot be placed", func(t *testing.T) {
+			c, _ := active(t, "one", false)
+			c.record(t, c.home, "codex", badPath)
+			noHomeAdvice(t, c.refuses(t, "one", nil, "globally", "lie outside "+showText(c.home)))
+		}},
+		{"32 unplaced files off the search path", func(t *testing.T) {
+			c := withCaps(t)
+			above := realPath(t, t.TempDir())
+			repo := filepath.Join(above, "repo")
+			if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c.activate(t, "one", above)
+			c.activate(t, "one", repo)
+			c.record(t, above, "codex", badPath)
+			c.ok(t, "install", "product-owner")
+			c.ok(t, "use", "product-owner", "--global")
+			c.record(t, c.home, "claude", func(rec map[string]any) {
+				rec["root"] = t.TempDir()
+				rec["files"] = map[string]any{"a": "x"}
+			})
+			c.started(t, repo, "one")
 		}},
 	} {
 		t.Run(tc.name, tc.run)

@@ -72,3 +72,27 @@ func TestReadState_LeavesOutPlantedPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestReadState_ReportsUnplacedFiles(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".h")
+	for _, tc := range []struct {
+		name, root string
+		files      []string
+		want       bool
+	}{
+		{"all placed", root, []string{"a.md"}, false},
+		{"no files", "", nil, false},
+		{"root elsewhere", filepath.Join(t.TempDir(), ".h"), []string{"a.md"}, true},
+		{"one bad path among good ones", root, []string{"../out.md", "a.md"}, true},
+	} {
+		writeRecord(t, home, LevelGlobal, "", tc.root, tc.files, nil)
+		st, err := ReadState(home, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.Activations[0].Unplaced; got != tc.want {
+			t.Errorf("%s: unplaced %v", tc.name, got)
+		}
+	}
+}
