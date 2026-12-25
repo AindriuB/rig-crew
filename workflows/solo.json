@@ -1,7 +1,7 @@
 {
   "name": "solo",
   "version": 1,
-  "initial": "planned",
+  "initial": "intake",
   "branch": "task/{slug}",
   "states": {
     "intake": {
@@ -58,15 +58,7 @@
     },
     {
       "from": "intake",
-      "to": "planned",
-      "gates": [
-        {
-          "fieldSet": "owns"
-        },
-        {
-          "fieldSet": "spec"
-        }
-      ]
+      "to": "planned"
     },
     {
       "from": "planned",
@@ -206,6 +198,67 @@
     },
     "depends": {
       "type": "tasks"
+    },
+    "needs": {
+      "type": "enum",
+      "values": [
+        "product",
+        "tech",
+        "both"
+      ],
+      "context": true
+    },
+    "kind": {
+      "type": "string",
+      "context": true
+    },
+    "problem": {
+      "type": "text",
+      "context": true
+    },
+    "source": {
+      "type": "string",
+      "context": true
+    },
+    "audience": {
+      "type": "text",
+      "context": true
+    },
+    "outcome": {
+      "type": "text",
+      "context": true
+    },
+    "scope": {
+      "type": "text",
+      "context": true
+    },
+    "non-goals": {
+      "type": "text",
+      "context": true
+    },
+    "priority": {
+      "type": "string",
+      "context": true
+    },
+    "rationale": {
+      "type": "text",
+      "context": true
+    },
+    "approach": {
+      "type": "text",
+      "context": true
+    },
+    "nfrs": {
+      "type": "list",
+      "context": true
+    },
+    "risks": {
+      "type": "list",
+      "context": true
+    },
+    "size": {
+      "type": "string",
+      "context": true
     }
   },
   "findings": {
@@ -224,7 +277,7 @@
           "developer",
           "tester",
           "product-owner",
-          "scrum-master"
+          "tech-lead"
         ]
       }
     }
@@ -246,6 +299,12 @@
       "status": {
         "merged": "closed"
       }
+    },
+    "push": {
+      "levels": [
+        "Feature",
+        "Task"
+      ]
     }
   }
 }
