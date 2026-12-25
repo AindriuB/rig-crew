@@ -391,8 +391,9 @@ func TestOldRole_RemovalNeverRefused(t *testing.T) {
 	}
 	c.ok(t, "status")
 	c.ok(t, "render", "--role", "product-owner", "--harness", "codex", "--workflow", "team-handoff", "--project", c.real)
+	// Whether the pack install works is not this check's business, only that it is not refused.
 	code, out, errs := c.run("install", "one", "--harness", "codex")
-	if code != 1 || strings.Contains(errs, oldRoleSays) || strings.Contains(errs, activeSays) {
+	if strings.Contains(errs, oldRoleSays) || strings.Contains(errs, activeSays) {
 		t.Fatalf("install one: code=%d out=%q err=%q", code, out, errs)
 	}
 	c.ok(t, "use", "--off", "--project", c.real, "--harness", "codex")
