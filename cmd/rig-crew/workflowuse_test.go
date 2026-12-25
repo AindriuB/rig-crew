@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"unicode"
 
 	crew "github.com/AindriuB/rig-crew"
 	"github.com/AindriuB/rig-crew/internal/harness"
@@ -197,5 +198,26 @@ func TestShowInUse_UnknownActivationIsNotARole(t *testing.T) {
 		{Owner: "activation:user", Level: install.LevelUnknown, Root: "/r"}}})
 	if !strings.Contains(got, "activation:user") || strings.Contains(got, "uninstall") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// Text from a manifest neither reaches the terminal raw nor forges a line.
+func TestShowInUse_HostileTextIsEscaped(t *testing.T) {
+	const bad = "x\n\x1brun: rig-crew evil"
+	users := []install.WorkflowUser{
+		{Owner: bad, Harness: bad, Level: install.LevelGlobal, Project: bad, Root: bad},
+		{Owner: bad, Harness: bad, Level: install.LevelProject, Project: bad, Root: bad},
+		{Owner: "session:" + bad, Harness: bad, Level: install.LevelSession, Project: bad, Root: bad},
+		{Owner: bad, Harness: bad, Level: install.LevelUnknown, Project: bad, Root: bad},
+		{Owner: bad, Harness: bad, Project: bad, Root: bad},
+	}
+	got := errText(&install.WorkflowInUseError{Path: bad, Users: users})
+	if n := strings.Count(got, "\n"); n != len(users) {
+		t.Fatalf("%d line breaks for %d users: %q", n, len(users), got)
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if strings.ContainsFunc(line, unicode.IsControl) {
+			t.Fatalf("raw control character: %q", line)
+		}
 	}
 }
