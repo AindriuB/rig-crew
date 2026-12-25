@@ -103,15 +103,25 @@ func compose(c lookup, profiles []string) (Set, error) {
 // checkOverlap refuses a deny of one pack that equals or is a whole-word prefix
 // of another pack's rig allow or `rig` shell entry, or the reverse.
 func checkOverlap(packs []model.Pack) error {
-	for _, d := range packs {
-		for _, a := range packs {
+	if o := Overlaps(packs, packs); len(o) > 0 {
+		return &o[0]
+	}
+	return nil
+}
+
+// Overlaps lists, by the rule Compose applies, every deny of a pack in denying
+// that overlaps an allow of a differently named pack in allowing.
+func Overlaps(denying, allowing []model.Pack) []OverlapError {
+	var out []OverlapError
+	for _, d := range denying {
+		for _, a := range allowing {
 			if d.Name == a.Name {
 				continue
 			}
 			for _, deny := range d.Rig.Deny {
 				for _, allow := range a.Rig.Allow {
 					if wordPrefix(deny, allow) || wordPrefix(allow, deny) {
-						return &OverlapError{DenyPack: d.Name, Deny: deny, AllowPack: a.Name, Allow: allow}
+						out = append(out, OverlapError{DenyPack: d.Name, Deny: deny, AllowPack: a.Name, Allow: allow})
 					}
 				}
 				for _, entry := range a.Shell.Allow {
@@ -122,13 +132,13 @@ func checkOverlap(packs []model.Pack) error {
 					// A bare `rig` allows every command, so it overlaps any deny.
 					cmd := strings.Join(words[1:], " ")
 					if cmd == "" || wordPrefix(deny, cmd) || wordPrefix(cmd, deny) {
-						return &OverlapError{DenyPack: d.Name, Deny: deny, AllowPack: a.Name, Allow: entry}
+						out = append(out, OverlapError{DenyPack: d.Name, Deny: deny, AllowPack: a.Name, Allow: entry})
 					}
 				}
 			}
 		}
 	}
-	return nil
+	return out
 }
 
 // wordPrefix reports whether a equals b or is a whole-word prefix of it.

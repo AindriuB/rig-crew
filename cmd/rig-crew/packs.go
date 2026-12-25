@@ -51,7 +51,7 @@ func parseMixed(f *flag.FlagSet, args []string) ([]string, bool) {
 // failer prints an error of one command and gives the exit code.
 func failer(name string, stderr io.Writer) func(error) int {
 	return func(err error) int {
-		fmt.Fprintf(stderr, "rig-crew %s: %v\n", name, err)
+		fmt.Fprintf(stderr, "rig-crew %s: %s\n", name, errText(err))
 		return 1
 	}
 }
@@ -273,7 +273,7 @@ func runUninstallPacks(ctx context.Context, args []string, stdout, stderr io.Wri
 		return fail(err)
 	}
 	if len(blockers) > 0 {
-		return fail(fmt.Errorf("nothing removed:\n  %s", strings.Join(blockers, "\n  ")))
+		return fail(ownLines("nothing removed:\n  " + strings.Join(blockers, "\n  ")))
 	}
 
 	// Dependents go before what they require, and each registration before its
@@ -330,9 +330,9 @@ func installedPacks(st install.State, harnessName string) map[string]string {
 func removalBlockers(c *catalog.Catalog, st install.State, names, installed []string) ([]string, error) {
 	var out []string
 	for _, n := range names {
-		for _, a := range st.Activations {
+		for _, a := range activations(st) {
 			if slices.Contains(a.Packs, n) {
-				out = append(out, fmt.Sprintf("pack %q is active %s", n, activeAt(a)))
+				out = append(out, fmt.Sprintf("pack %q is active %s", n, activeAt(a))+clearHint(a))
 			}
 		}
 	}
@@ -357,13 +357,22 @@ func removalBlockers(c *catalog.Catalog, st install.State, names, installed []st
 	return out, nil
 }
 
+// clearHint says how to clear a session record that a killed run left.
+func clearHint(a install.ActivationState) string {
+	if a.Level != install.LevelSession {
+		return ""
+	}
+	name := strings.TrimPrefix(a.Owner, "session:")
+	return "; once that session has ended, run: " + showCommand(clearCommand(name), "session name", name)
+}
+
 // activeAt names the level of an activation, with its project or session.
 func activeAt(a install.ActivationState) string {
 	switch a.Level {
 	case "project":
-		return "in project " + a.Project
+		return "in project " + showText(a.Project)
 	case "session":
-		return "in session " + strings.TrimPrefix(a.Owner, "session:")
+		return "in session " + showName(strings.TrimPrefix(a.Owner, "session:"))
 	}
 	return "globally"
 }
@@ -544,10 +553,10 @@ func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 	for _, p := range out.Packs {
 		at := "not installed"
 		if len(p.Installed) > 0 {
-			at = strings.Join(p.Installed, ", ")
+			at = showNames(p.Installed)
 		}
 		if !p.InCatalog {
-			fmt.Fprintf(stdout, "%s  not in the catalog  %s\n", p.Name, at)
+			fmt.Fprintf(stdout, "%s  not in the catalog  %s\n", showName(p.Name), at)
 			continue
 		}
 		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", p.Name, p.Kind, p.Source, at)

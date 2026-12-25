@@ -26,6 +26,9 @@ type deps struct {
 	Content  fs.FS
 	Registry *harness.Registry
 	Rig      rigcli.Runner
+	// Cwd and Stdin are the process's own when nil.
+	Cwd   func() (string, error)
+	Stdin io.Reader
 }
 
 const usage = `usage: rig-crew <command> [flags]
@@ -39,6 +42,9 @@ commands:
   install    install packs (inactive), or a role with --role
   render     show what an install would write, touching nothing
   uninstall  remove installed packs, or a role with --role
+  use        activate packs globally or in a project, or --off
+  run        start a harness with packs for one session
+  status     show installed and active packs
 `
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
@@ -60,6 +66,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 		return runPack(ctx, args[1:], stdout, stderr, d)
 	case "profile":
 		return runProfile(ctx, args[1:], stdout, stderr, d)
+	case "use":
+		return runUse(ctx, args[1:], stdout, stderr, d)
+	case "run":
+		return runSession(ctx, args[1:], stdout, stderr, d)
+	case "status":
+		return runStatus(ctx, args[1:], stdout, stderr, d)
 	case "install", "render", "uninstall":
 		if args[0] == "install" && !hasRole(args[1:]) {
 			return runInstallPacks(ctx, args[1:], stdout, stderr, d)
@@ -186,7 +198,7 @@ func runList(args []string, stdout, stderr io.Writer, d deps) int {
 	}
 	c, err := loadCatalog(d, home, *f.from)
 	if err != nil {
-		fmt.Fprintf(stderr, "rig-crew list: %v\n", err)
+		fmt.Fprintf(stderr, "rig-crew list: %s\n", errText(err))
 		return 1
 	}
 	out := listOut{Roles: []roleOut{}, Harnesses: d.Registry.Names(), Workflows: []string{}}
@@ -284,11 +296,11 @@ func scopeOf(name string, f *cmdFlags, d deps, stderr io.Writer) (plan.Scope, bo
 	}
 	fi, err := os.Stat(abs)
 	if err != nil {
-		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory: %v\n", name, *f.project, err)
+		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory: %s\n", name, showText(*f.project), errText(err))
 		return plan.Scope{}, false
 	}
 	if !fi.IsDir() {
-		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory\n", name, *f.project)
+		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory\n", name, showText(*f.project))
 		return plan.Scope{}, false
 	}
 	return plan.Scope{Base: abs, Home: home}, true
@@ -314,7 +326,7 @@ func runRole(ctx context.Context, name string, args []string, stdout, stderr io.
 		return 2
 	}
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "rig-crew %s: %v\n", name, err)
+		fmt.Fprintf(stderr, "rig-crew %s: %s\n", name, errText(err))
 		var se *install.SymlinkError
 		if errors.As(err, &se) && scope.Global {
 			fmt.Fprintln(stderr, "rig-crew: a harness directory in your home is a symlink; try --project <dir> instead")
@@ -381,9 +393,9 @@ func preflight(ctx context.Context, d deps, role model.Pack, wf model.Workflow, 
 		return fail(err)
 	}
 	if !v.Valid {
-		fmt.Fprintf(stderr, "rig-crew: workflow %s is not valid:\n", wf.SourcePath)
+		fmt.Fprintf(stderr, "rig-crew: workflow %s is not valid:\n", showText(wf.SourcePath))
 		for _, p := range v.Problems {
-			fmt.Fprintf(stderr, "  %s: %s\n", p.Path, p.Message)
+			fmt.Fprintf(stderr, "  %s: %s\n", showText(p.Path), showText(p.Message))
 		}
 		return 1
 	}
@@ -399,7 +411,8 @@ func contains(s []string, v string) bool {
 	return false
 }
 
-func printResult(stdout, stderr io.Writer, asJSON bool, res install.Result, p plan.Plan) int {
+// outputOf is the JSON shape of a result and its plan's reports.
+func outputOf(res install.Result, p plan.Plan) installOut {
 	out := installOut{Actions: res.Actions, Changed: res.Changed, Reports: reportsOf(p), Exports: []exportOut{}}
 	if out.Actions == nil {
 		out.Actions = []install.Action{}
@@ -407,12 +420,17 @@ func printResult(stdout, stderr io.Writer, asJSON bool, res install.Result, p pl
 	for _, e := range p.Exports {
 		out.Exports = append(out.Exports, exportOut{Name: e.Name, Value: e.Value})
 	}
+	return out
+}
+
+func printResult(stdout, stderr io.Writer, asJSON bool, res install.Result, p plan.Plan) int {
+	out := outputOf(res, p)
 	if asJSON {
 		return printJSON(stdout, out)
 	}
 	for _, a := range res.Actions {
 		if a.Kind != install.KindUnchanged {
-			fmt.Fprintf(stdout, "%s %s\n", a.Kind, a.Path)
+			fmt.Fprintf(stdout, "%s %s\n", a.Kind, showText(a.Path))
 		}
 	}
 	if !res.Changed {

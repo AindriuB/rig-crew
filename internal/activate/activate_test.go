@@ -280,3 +280,18 @@ func TestCompose_DenyOverlappingRigShellAllow(t *testing.T) {
 	composed(t, packs("pr open", "rig task list"), "p")
 	composed(t, packs("pr", "rig prx"), "p")
 }
+
+func TestOverlaps_EveryPairOfDistinctPacks(t *testing.T) {
+	deny := []model.Pack{
+		{Name: "strict", Rig: model.RigPolicy{Deny: []string{"task move"}, Allow: []string{"task move x"}}},
+	}
+	allow := []model.Pack{
+		deny[0], // a pack never overlaps itself
+		{Name: "a", Rig: model.RigPolicy{Allow: []string{"task", "task moved"}}},
+		{Name: "b", Shell: model.ShellPolicy{Allow: []string{"make", "rig task move y"}}},
+	}
+	equal(t, "overlaps", Overlaps(deny, allow), []OverlapError{
+		{DenyPack: "strict", Deny: "task move", AllowPack: "a", Allow: "task"},
+		{DenyPack: "strict", Deny: "task move", AllowPack: "b", Allow: "rig task move y"},
+	})
+}
