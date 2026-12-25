@@ -425,6 +425,11 @@ func mentions(value []token, names ...string) bool {
 	return false
 }
 
+// under reports that the table is the key a.b or one inside it.
+func under(table []string, a, b string) bool {
+	return len(table) > 1 && table[0] == a && table[1] == b
+}
+
 // searchConfig picks the include filters and, when skills is set, the skill
 // switches out of a config file.
 func searchConfig(data string, skills bool) searched {
@@ -444,17 +449,16 @@ func searchConfig(data string, skills bool) searched {
 				table = []string{""} // its keys are not top-level ones
 				continue
 			}
-			key := strings.Join(table, ".")
 			switch {
-			case key == includeOnlyKey || strings.HasPrefix(key, includeOnlyKey+"."):
+			case under(table, policyTable, "include_only"):
 				found.unread[includeOnlyKey] = true
-			case strings.HasPrefix(key, filtersKey+"."):
+			case under(table, policyTable, "filters") && len(table) > 2:
 				found.unread[filtersKey] = true
-			case !skills:
-			case key == skillsKey && array:
+			case !skills || !under(table, "skills", "config"):
+			case len(table) == 2 && array:
 				entry = &skillRule{}
 				found.rules = append(found.rules, entry)
-			case key == skillsKey || strings.HasPrefix(key, skillsKey+"."):
+			default:
 				found.unread[skillsKey] = true
 			}
 			continue

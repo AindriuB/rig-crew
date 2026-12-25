@@ -352,6 +352,8 @@ func TestCodexConfig_CommentsAndStrings(t *testing.T) {
 		"profiles.p." + bad,
 		"[profiles.p]\n" + bad,
 		"[\"a.b\"]\n" + bad,
+		"[\"shell_environment_policy.include_only\"]",
+		"[\"skills.config\"]\nname = \"s\"\nenabled = false",
 		"[profiles.p.skills]\nconfig = []",
 		"shell_environment_policy = { inherit = \"include_only\", set = { K = \"filters\" } }",
 		"skills = { bundled = { enabled = false } }",
