@@ -217,11 +217,11 @@ func (c *configCheck) skills(req harness.ActivationRequest) {
 		}
 		var last *skillRule
 		for i, r := range c.rules {
-			// Codex ignores an entry with both selectors, or neither.
-			if r.enabled == "" || r.hasName == r.hasPath {
+			// Codex ignores an entry with both selectors.
+			if r.enabled == "" || r.hasName && r.hasPath {
 				continue
 			}
-			if r.hasName && strings.TrimSpace(r.name) == name || r.hasPath && paths[i] == used[name] {
+			if strings.TrimSpace(r.name) == name || r.hasPath && paths[i] == used[name] {
 				last = r
 			}
 		}
@@ -312,7 +312,6 @@ func statements(data string) []statement {
 		case c == '"' || c == '\'':
 			t, n := readString(data[i:])
 			cur.toks = append(cur.toks, t)
-			cur.lines = cur.lines || strings.Contains(data[i:i+n], "\n")
 			i += n
 		case strings.IndexByte(marks, c) >= 0:
 			switch {
@@ -373,7 +372,7 @@ func readString(s string) (token, int) {
 // readKey reads a dotted key and gives what follows it.
 func readKey(toks []token) (key []string, rest []token, ok bool) {
 	for {
-		if len(toks) == 0 || toks[0].bad || toks[0].kind != 's' && toks[0].kind != 'w' {
+		if len(toks) == 0 || toks[0].kind != 's' && toks[0].kind != 'w' {
 			return nil, nil, false
 		}
 		key = append(key, toks[0].text)
@@ -444,11 +443,7 @@ func searchConfig(data string, skills bool) searched {
 				from = 2
 			}
 			entry = nil
-			var ok bool
-			if table, _, ok = readKey(st.toks[from:]); !ok {
-				table = []string{""} // its keys are not top-level ones
-				continue
-			}
+			table, _, _ = readKey(st.toks[from:])
 			switch {
 			case under(table, policyTable, "include_only"):
 				found.unread[includeOnlyKey] = true
@@ -469,7 +464,7 @@ func searchConfig(data string, skills bool) searched {
 		}
 		value := rest[1:]
 		if entry != nil {
-			if !entry.set(key, value, st.lines) {
+			if !entry.set(key, value) {
 				found.unread[skillsKey] = true
 			}
 			continue
@@ -521,11 +516,11 @@ func (s *searched) policy(full []string, value []token, lines bool) {
 
 // set takes one key of a [[skills.config]] table, and is false for a selector or
 // switch it cannot read.
-func (r *skillRule) set(key []string, value []token, lines bool) bool {
+func (r *skillRule) set(key []string, value []token) bool {
 	switch key[0] {
 	case "name", "path":
 		s, ok := one(value, 's')
-		if len(key) != 1 || lines || !ok {
+		if len(key) != 1 || !ok {
 			return false
 		}
 		if key[0] == "name" {

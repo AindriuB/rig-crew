@@ -97,6 +97,7 @@ func TestCodexConfig_IncludeFilters(t *testing.T) {
 		"actor only":      {"shell_environment_policy.include_only = [\"RIG_ACTOR\"]", only, "RIG_WORKFLOW"},
 		"workflow only":   {"shell_environment_policy.include_only = [\"RIG_W*\"]", only, "RIG_ACTOR"},
 		"not a prefix":    {"shell_environment_policy.include_only = [\"RIG\", \"ACTOR\", \"RIG.*\"]", only, "RIG"},
+		"suffixes only":   {"shell_environment_policy.include_only = [\"ACTOR\", \"WORKFLOW\"]", only, "ACTOR"},
 		"one character":   {"shell_environment_policy.include_only = [\"RIG?*\", \"RIG_ACTOR?\"]\nx=1", "", ""},
 		"filters table":   {"[shell_environment_policy.filters]\n\"PATH\" = \"include\"\nRIG_ACTOR = \"exclude\"\n", filters, "PATH"},
 		"filters dotted":  {"shell_environment_policy.filters.\"PATH\" = 'include'\n", filters, "PATH"},
@@ -191,6 +192,7 @@ func TestCodexConfig_DisabledSkills(t *testing.T) {
 		"neither":          entry("enabled = false"),
 		"empty name":       entry("name = \" \"\nenabled = false"),
 		"switched back on": entry("name = \"s\"\nenabled = false") + entry("path = '"+path+"'\nenabled = true"),
+		"back on by name":  entry("name = \"s\"\nenabled = false") + entry("name = \"s\"\nenabled = true"),
 		"a table after":    entry("name = \"s\"") + "[other]\nenabled = false\n",
 	} {
 		req := configured(t)
@@ -199,6 +201,16 @@ func TestCodexConfig_DisabledSkills(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
+
+	// An entry that Codex ignores does not undo an earlier one.
+	req0 := configured(t)
+	inHome(req0, userToml, entry("name = \"s\"\nenabled = false")+entry("name = \"s\""))
+	wantReports(t, reported(t, req0), skillWords(userPath, "s"))
+
+	// A skill with no recorded copy has no path for an entry to match.
+	req0.Above = nil
+	inHome(req0, userToml, entry("name = \"other\"\nenabled = false"))
+	wantReports(t, reported(t, req0))
 
 	// Only the copy Codex would use counts for a path.
 	req := configured(t)
@@ -268,7 +280,14 @@ func TestCodexConfig_UnreadableForms(t *testing.T) {
 		{"shell_environment_policy.include_only = [\"PATH\" \"HOME\"]", only},
 		{"shell_environment_policy.include_only = [\"\"\"PATH\"\"\"]", only},
 		{"shell_environment_policy.include_only = [\"\\q\"]", only},
-		{"shell_environment_policy.include_only.x = 1", only},
+		{"shell_environment_policy.include_only.x = [\"PATH\"]", only},
+		{"shell_environment_policy.include_only = {\"PATH\"}", only},
+		// What was read of the key is not judged, as the rest could keep both.
+		{"shell_environment_policy.include_only = [\"PATH\"]\n[shell_environment_policy.include_only]", only},
+		{"shell_environment_policy.filters.PATH = \"include\"\nshell_environment_policy.filters.a.b = \"include\"", filters},
+		{"shell_environment_policy.filters.a.b = \"exclude\"", filters},
+		{"[[skills.config]]\nname = \"s\" \"t\"\nenabled = false", skills},
+		{"[[skills.config]]\nname = \"s\"\nenabled.x = true", skills},
 		{"[shell_environment_policy.include_only]", only},
 		{"[[shell_environment_policy.include_only]]", only},
 		{"shell_environment_policy.filters = { PATH = \"include\" }", filters},
@@ -368,7 +387,7 @@ func TestCodexConfig_CommentsAndStrings(t *testing.T) {
 		}
 	}
 	// What follows a string or a comment is still read.
-	for _, before := range []string{"a = \"#\"\n", "a = '''x''''\n", "a = \"\"\"\\\\\"\"\"\n", "a = \"unfinished\n", "# '''\n"} {
+	for _, before := range []string{"a = ]\n", "a = [\"x\\\"\", 1]\n", "a = [\"\"\"x\"\"\"\", 1]\n", "a = ['''x'''', 1]\n", "a = \"#\"\n", "a = '''x''''\n", "a = \"\"\"\\\\\"\"\"\n", "a = \"unfinished\n", "# '''\n"} {
 		req := configured(t)
 		inHome(req, userToml, before+bad)
 		if got := reported(t, req); len(got) != 1 {
@@ -459,6 +478,12 @@ func TestCodexConfig_CodexHomeElsewhere(t *testing.T) {
 		inFolder(req, 0, text)
 		t.Run(dir, func(t *testing.T) {
 			file := filepath.Join(dir, "config.toml")
+			if !filepath.IsAbs(file) && !strings.HasPrefix(file, string(filepath.Separator)) {
+				var err error
+				if file, err = filepath.Abs(file); err != nil {
+					t.Fatal(err)
+				}
+			}
 			wantReports(t, reported(t, req),
 				[]string{"could not check ", file + ": CODEX_HOME is not a folder inside your home"},
 				filterWords(projectPath, only))
@@ -477,6 +502,7 @@ func TestCodexConfig_NothingToSay(t *testing.T) {
 	for _, text := range []string{
 		"", "model = \"o3\"\n[shell_environment_policy]\ninherit = \"core\"\nset = { A = \"b\" }\n[skills]\n[history]\n",
 		"[shell_environment_policy.filters]\n", "= = =\n[\n", "\"", "'''",
+		"shell_environment_policy.include_only x [\"PATH\"]",
 	} {
 		inHome(req, userToml, text)
 		inFolder(req, 0, text)
@@ -506,14 +532,29 @@ func TestCodexConfig_ReportsHoldOnlyWhatTheyName(t *testing.T) {
 	req.Folders[0].Path = filepath.Join(proj, "a\nb")
 	inHome(req, userToml, "model = \""+secret+"\"\nshell_environment_policy.set = { K = \""+secret+"\" }\n"+
 		"[[skills.config]]\nname = \"s\\u202et\"\nenabled = false\nother = \""+secret+"\"\n")
-	inFolder(req, 0, "shell_environment_policy.include_only = [\"P\\nQ\\u202e\", 'C:\\x']\n")
+	inFolder(req, 0, "shell_environment_policy.include_only = [\"P\\nQ\\u202e\", 'C:\\x', '\xff']\n")
 	got := reported(t, req)
 	wantReports(t, got,
 		[]string{`could not check the Codex profile "a\u202eb/c"`},
 		[]string{`"s\u202et"`},
-		[]string{`a\nb`, `"P\nQ\u202e", C:\x`})
+		[]string{`a\nb`, `"P\nQ\u202e", C:\x, "\xff"`})
 	for _, r := range got {
 		if !printable(r) || strings.Contains(r, secret) {
+			t.Errorf("report %q", r)
+		}
+	}
+
+	// The paths of the other reports are quoted too.
+	req = configured(t)
+	odd := filepath.Join(home, "c\nx")
+	req.Getenv = func(string) string { return odd }
+	inHome(req, "c\nx/config.toml", "[[skills.config]]\nname = \"s\"\nenabled = false\n")
+	req.Folders[0].Path = filepath.Join(proj, "a\nb")
+	req.Folders[0].FS = denied{}
+	got = reported(t, req)
+	wantReports(t, got, []string{"config-skill-off", `c\nx`}, []string{"cannot be read", `a\nb`})
+	for _, r := range got {
+		if !printable(r) {
 			t.Errorf("report %q", r)
 		}
 	}
