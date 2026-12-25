@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -10,6 +12,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/AindriuB/rig-crew/internal/harness"
+	"github.com/AindriuB/rig-crew/internal/harness/claude"
+	"github.com/AindriuB/rig-crew/internal/harness/codex"
+	"github.com/AindriuB/rig-crew/internal/plan"
 )
 
 const ownMark = ".rig-crew-copy"
@@ -822,4 +829,117 @@ func (c *codexRun) loseRecord(t *testing.T, base string) {
 		t.Fatal(err)
 	}
 	writeFile(t, path, string(b))
+}
+
+// noUnrecorded is the Codex adapter that can check for stale copies alone.
+type noUnrecorded struct{ harness.Harness }
+
+func (h noUnrecorded) StaleCopies(req harness.ActivationRequest) ([]plan.File, error) {
+	return h.Harness.(staleCopier).StaleCopies(req)
+}
+
+// finds is a harness that copies nothing and yet has copies to list.
+type finds struct{ harness.Harness }
+
+func (finds) Unrecorded(at harness.Folder, _ []harness.Active) ([]string, string, []plan.Report) {
+	return []string{filepath.Join(at.Path, "a-copy")}, "be rid of them", []plan.Report{{Code: "seen", Message: "looked"}}
+}
+
+func TestUnrecorded_EveryHarnessWithTheMethodIsAsked(t *testing.T) {
+	e := newEnv(t)
+	e.pack(t, "one", spec{})
+	d := e.deps(e.proj, strings.NewReader(""))
+	d.Registry = harness.NewRegistry(finds{claude.New()})
+	do := func(args ...string) (int, string, string) {
+		var out, errb bytes.Buffer
+		code := run(context.Background(), args, &out, &errb, d)
+		return code, out.String(), errb.String()
+	}
+	home := realPath(t, e.home)
+	for _, args := range [][]string{{"use", "one", "--global"}, {"use", "--off", "--global"}} {
+		code, _, errs := do(args...)
+		if code != 1 || !strings.Contains(errs, "a-copy") || !strings.Contains(errs, "be rid of them") || !strings.Contains(errs, "report seen: looked") {
+			t.Fatalf("%v: code=%d err=%q", args, code, errs)
+		}
+	}
+	code, out, errs := do("status")
+	if code != 0 || !strings.Contains(out, "a-copy") || !strings.Contains(out, "be rid of them") || !strings.Contains(errs, "report seen: looked") {
+		t.Fatalf("status: code=%d out=%q err=%q", code, out, errs)
+	}
+	fakeHarness(t, "exit:0")
+	d.HomeDir = func() (string, error) { return home, nil }
+	code, _, errs = do("run", "--profile", "one", "--", os.Args[0])
+	// Two folders, one of them the home folder.
+	if code != 0 || len(reports(errs)) != 2 || !strings.Contains(errs, "rig-crew use --off --global") || !strings.Contains(errs, "report seen: looked") {
+		t.Fatalf("run: code=%d err=%q", code, errs)
+	}
+}
+
+func TestUnrecorded_Edges(t *testing.T) {
+	t.Run("a harness that copies and cannot tell", func(t *testing.T) {
+		c := newCodexRun(t)
+		c.activate(t, "product-owner", c.repo)
+		c.adapter = noUnrecorded{codex.New()}
+		c.stopped(t, c.repo, "product-owner", []string{"cannot check for copies"})
+	})
+	t.Run("run offers no use that would be refused", func(t *testing.T) {
+		c := newCodexRun(t)
+		c.activate(t, "tech-lead", "")
+		c.loseRecord(t, c.home)
+		c.activate(t, "tech-lead", c.repo)
+		copyTree(t, copied(c.repo, "tech-shape"), copied(c.home, "tech-shape"))
+		moveOut(t, []string{copied(c.home, "tech-shape")})
+		c.ok(t, "use", "--off", "--project", c.repo, "--harness", "codex")
+		moveOut(t, []string{copied(c.home, "decision-record"), copied(c.home, "rig-crew-tech-lead")})
+		c.activate(t, "product-owner", "")
+		copyTree(t, copied(c.home, "discover"), copied(c.home, "old", "discover"))
+		c.newer(t, "product-owner")
+		errs := c.stopped(t, c.repo, "product-owner", []string{"use cannot refresh it", copied(c.home, "old", "discover")})
+		wantPrinted(t, errs)
+	})
+	t.Run("a record of another folder is left to use", func(t *testing.T) {
+		c := newCodexRun(t)
+		c.activate(t, "tech-lead", c.repo)
+		to := c.repo + "-moved"
+		rename(t, c.repo, to)
+		for _, args := range [][]string{{"use", "tech-lead", "--project", to}, {"use", "--off", "--project", to}} {
+			code, _, errs := c.run(append(args, "--harness", "codex")...)
+			if code != 1 || len(listedPaths(errs)) != 0 {
+				t.Fatalf("%v: code=%d err=%q", args, code, errs)
+			}
+		}
+	})
+	t.Run("a session below the repository root, and in the home folder", func(t *testing.T) {
+		c := newCodexRun(t)
+		c.activate(t, "product-owner", "")
+		c.activate(t, "tech-lead", c.repo)
+		c.list(t)
+		below := filepath.Join(c.repo, "below")
+		if err := os.Mkdir(below, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		off, errs := c.both(t, below, "product-owner")
+		allOff(t, off, skillFiles(c.repo, leadSkills)...)
+		oneReport(t, errs, c.repo, false)
+		// A home folder that holds .git is one folder, with one report.
+		if err := os.Mkdir(filepath.Join(c.home, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c.activate(t, "tech-lead", c.repo)
+		copyTree(t, copied(c.repo, "tech-shape"), copied(c.home, "tech-shape"))
+		home := realPath(t, c.home)
+		off, errs = c.both(t, home, "product-owner")
+		allOff(t, off, copied(c.home, "tech-shape", "SKILL.md"))
+		oneReport(t, errs, c.home, true)
+	})
+	t.Run("another manifest cannot be read", func(t *testing.T) {
+		c := newCodexRun(t)
+		c.activate(t, "tech-lead", c.repo)
+		c.activate(t, "product-owner", "")
+		writeFile(t, filepath.Join(c.repo, ownState, "manifest.json"), "{")
+		_, errs := c.ok(t, "use", "--off", "--global", "--harness", "codex")
+		if !strings.Contains(errs, "cannot check for copies") {
+			t.Fatalf("err %q", errs)
+		}
+	})
 }

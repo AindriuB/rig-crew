@@ -1,0 +1,331 @@
+package codex_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/AindriuB/rig-crew/internal/harness"
+	"github.com/AindriuB/rig-crew/internal/harness/codex"
+	"github.com/AindriuB/rig-crew/internal/model"
+)
+
+func put(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func link(t *testing.T, target, at string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, at); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+}
+
+func realTemp(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// inSkills is a path under base's skills folder.
+func inSkills(base string, elem ...string) string {
+	return filepath.Join(append([]string{base, ".agents", "skills"}, elem...)...)
+}
+
+// marked writes a copy in dir whose mark names skill, and gives its SKILL.md.
+func marked(t *testing.T, dir, skill string) string {
+	t.Helper()
+	put(t, filepath.Join(dir, ".rig-crew-copy"), `{"skill":"`+skill+`","files":["SKILL.md"]}`)
+	file := filepath.Join(dir, "SKILL.md")
+	put(t, file, skill)
+	return file
+}
+
+// unrecorded is what the adapter finds under base against records.
+func unrecorded(base string, records ...harness.Active) ([]string, []string) {
+	copies, _, reports := codex.New().Unrecorded(harness.Folder{Path: base, FS: os.DirFS(base)}, records)
+	var messages []string
+	for _, r := range reports {
+		messages = append(messages, r.Message)
+	}
+	return copies, messages
+}
+
+func wantCopies(t *testing.T, base string, want ...string) []string {
+	t.Helper()
+	got, messages := unrecorded(base)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("copies %q, want %q (%v)", got, want, messages)
+	}
+	return messages
+}
+
+func TestCodexUnrecorded_WalksAsCodexDoes(t *testing.T) {
+	base := realTemp(t)
+	if messages := wantCopies(t, base); messages != nil {
+		t.Fatal(messages)
+	}
+	put(t, inSkills(base), "a file, not a folder")
+	if messages := wantCopies(t, base); messages != nil {
+		t.Fatal(messages)
+	}
+	if err := os.Remove(inSkills(base)); err != nil {
+		t.Fatal(err)
+	}
+	// One and six folders down are found; seven and hidden ones are not.
+	near := inSkills(base, "near")
+	six := inSkills(base, "2", "3", "4", "5", "6", "six")
+	marked(t, near, "near")
+	marked(t, six, "six")
+	marked(t, inSkills(base, "2", "3", "4", "5", "6", "six", "seven"), "seven")
+	marked(t, inSkills(base, ".hidden", "h"), "h")
+	marked(t, inSkills(base, ".h"), ".h")
+	// A link to a folder is followed, a loop ends, and a dead link says nothing.
+	outside := filepath.Join(realTemp(t), "linked")
+	marked(t, outside, "linked")
+	link(t, outside, inSkills(base, "linked"))
+	link(t, inSkills(base), inSkills(base, "loop"))
+	link(t, inSkills(base, "nowhere"), inSkills(base, "dead"))
+	if messages := wantCopies(t, base, near, six, inSkills(base, "linked")); messages != nil {
+		t.Fatal(messages)
+	}
+	// A nil folder is skipped without a report.
+	if copies, _, reports := codex.New().Unrecorded(harness.Folder{Path: base}, nil); copies != nil || reports != nil {
+		t.Fatal(copies, reports)
+	}
+	// The skills folder itself may be a link.
+	other := realTemp(t)
+	link(t, inSkills(base), inSkills(other))
+	if got, _ := unrecorded(other); len(got) != 3 {
+		t.Fatalf("through a link %q", got)
+	}
+	// A folder that cannot be read is reported once, and the rest are found.
+	if runtime.GOOS != "windows" && os.Getuid() != 0 {
+		for _, name := range []string{"shut", "shut2"} {
+			shut := inSkills(base, name)
+			if err := os.Mkdir(shut, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		messages := wantCopies(t, base, near, six, inSkills(base, "linked"))
+		if len(messages) != 1 || !strings.Contains(messages[0], inSkills(base, "shut")) || !strings.Contains(messages[0], "1 more") {
+			t.Fatal(messages)
+		}
+	}
+	// A skills folder that leads to very many folders is given up on, and said so.
+	many := realTemp(t)
+	for i := range 10001 {
+		if err := os.MkdirAll(inSkills(many, fmt.Sprintf("%05d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, messages := unrecorded(many); len(messages) != 1 || !strings.Contains(messages[0], "10000 folders") {
+		t.Fatal(messages)
+	}
+}
+
+func TestCodexUnrecorded_MarkNamesItsFolder(t *testing.T) {
+	base, elsewhere := realTemp(t), realTemp(t)
+	own := inSkills(base, "own")
+	marked(t, own, "own")
+	marked(t, inSkills(base, "renamed"), "own")
+	// The name is that of the real folder, whatever a link to it is called.
+	marked(t, filepath.Join(elsewhere, "kept"), "kept")
+	link(t, filepath.Join(elsewhere, "kept"), inSkills(base, "a-link"))
+	marked(t, filepath.Join(elsewhere, "mine"), "discover")
+	link(t, filepath.Join(elsewhere, "mine"), inSkills(base, "discover"))
+	// A link to a copy inside the skills folder names the copy itself.
+	link(t, own, inSkills(base, "a-first"))
+	// A linked mark is not one use wrote.
+	put(t, filepath.Join(elsewhere, "mark"), `{"skill":"linked-mark","files":["SKILL.md"]}`)
+	link(t, filepath.Join(elsewhere, "mark"), inSkills(base, "linked-mark", ".rig-crew-copy"))
+	put(t, inSkills(base, "bare", "SKILL.md"), "no mark")
+	if messages := wantCopies(t, base, own, inSkills(base, "a-link")); messages != nil {
+		t.Fatal(messages)
+	}
+	// What a record lists is not unrecorded, by any path to it.
+	record := harness.Active{Files: []string{inSkills(base, "a-link", "SKILL.md"), inSkills(base, "own", "gone.md")}}
+	if got, _ := unrecorded(base, record); len(got) != 0 {
+		t.Fatalf("recorded %q", got)
+	}
+	put(t, inSkills(base, "bad", ".rig-crew-copy"), "[")
+	if _, messages := unrecorded(base); len(messages) != 1 || !strings.Contains(messages[0], inSkills(base, "bad", ".rig-crew-copy")) {
+		t.Fatal(messages)
+	}
+}
+
+// onDisk is a session request over real folders: the packs are installed under a
+// new home, and the session is in the repository that is returned.
+func onDisk(t *testing.T, packs []model.Pack, installed ...pk) (harness.ActivationRequest, string, string) {
+	t.Helper()
+	home, repo := realTemp(t), realTemp(t)
+	for name, f := range homeFS(t, installed...) {
+		put(t, filepath.Join(home, filepath.FromSlash(name)), string(f.Data))
+	}
+	req := session(t, packs, installed...)
+	req.Scope.Home, req.Scope.Base = home, repo
+	req.HomeFS = os.DirFS(home)
+	req.Folders = []harness.Folder{{Path: repo, FS: os.DirFS(repo)}}
+	return req, home, repo
+}
+
+// recorded is an activation whose copies under base hold the named files.
+func recorded(level, base string, files ...string) harness.Active {
+	a := harness.Active{Level: level}
+	if level == "project" {
+		a.Project = base
+	}
+	for _, f := range files {
+		a.Files = append(a.Files, inSkills(base, filepath.FromSlash(f)))
+	}
+	return a
+}
+
+func TestCodexUnrecorded_LinkToUsedCopy(t *testing.T) {
+	req, home, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+	used := marked(t, inSkills(home, "s"), "s")
+	req.Above = []harness.Active{recorded("global", home, "s/SKILL.md")}
+	// An unmarked link, a marked one, and a record of another project that
+	// lists its own link to the same folder.
+	link(t, inSkills(home, "s"), inSkills(repo, "s"))
+	if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+		t.Fatalf("off %q", got)
+	}
+	req.Above = append(req.Above, recorded("project", repo, "s/SKILL.md"))
+	if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+		t.Fatalf("the nearer link is the used copy: off %q", got)
+	}
+	// A record that lists the used copy under a farther path leaves it on.
+	other := realTemp(t)
+	link(t, inSkills(home, "s"), inSkills(other, "s"))
+	req.Folders = append(req.Folders, harness.Folder{Path: other, FS: os.DirFS(other)})
+	req.Above = []harness.Active{recorded("project", repo, "s/SKILL.md"), recorded("project", other, "s/SKILL.md")}
+	if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+		t.Fatalf("a farther link to the used copy: off %q", got)
+	}
+	// With the pack out of the session, every copy goes.
+	req.Packs = nil
+	req.Above = []harness.Active{recorded("global", home, "s/SKILL.md")}
+	if got := off(t, sessionArgs(t, req)); !slices.Contains(got, used) {
+		t.Fatalf("off %q", got)
+	}
+}
+
+func TestCodexSession_DeeperSkillFiles(t *testing.T) {
+	req, home, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+	for _, dir := range []string{inSkills(home, "s"), inSkills(repo, "s"), inSkills(home, "other")} {
+		for _, f := range []string{"SKILL.md", "ex/SKILL.md", "added/SKILL.md"} {
+			put(t, filepath.Join(dir, filepath.FromSlash(f)), "x")
+		}
+	}
+	files := func(skill string) []string { return []string{skill + "/SKILL.md", skill + "/ex/SKILL.md"} }
+	req.Above = []harness.Active{
+		recorded("global", home, append(files("s"), files("other")...)...),
+		recorded("project", repo, files("s")...),
+	}
+	want := []string{inSkills(home, "other", "SKILL.md"), inSkills(home, "other", "ex", "SKILL.md"),
+		inSkills(home, "s", "SKILL.md"), inSkills(home, "s", "ex", "SKILL.md")}
+	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, want) {
+		t.Fatalf("off %q, want %q", got, want)
+	}
+
+	// A recorded file that a link now takes out of its copy is not the copy's.
+	theirs := filepath.Join(realTemp(t), "theirs")
+	put(t, filepath.Join(theirs, "SKILL.md"), "mine")
+	ex := inSkills(home, "other", "ex")
+	if err := os.RemoveAll(ex); err != nil {
+		t.Fatal(err)
+	}
+	link(t, theirs, ex)
+	if err := os.Remove(inSkills(home, "other", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	link(t, filepath.Join(theirs, "SKILL.md"), inSkills(home, "other", "SKILL.md"))
+	want = []string{inSkills(home, "s", "SKILL.md"), inSkills(home, "s", "ex", "SKILL.md")}
+	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, want) {
+		t.Fatalf("linked out: off %q, want %q", got, want)
+	}
+}
+
+func TestCodexActivation_WritesTheMark(t *testing.T) {
+	pack := capability("a", "x")
+	pack.skills["x"] = map[string]string{"SKILL.md": "s", "-a/SKILL.md": "deep", "notes.md": "n", ".rig-crew-copy": "the pack's"}
+	const want = `{"skill":"x","files":["-a/SKILL.md","SKILL.md"]}` + "\n"
+	for _, level := range []string{"global", "project"} {
+		p := activation(t, request(t, level, []model.Pack{capA}, pack))
+		if got := files(t, p)["skills/x/.rig-crew-copy"]; got != want {
+			t.Errorf("%s: mark %q", level, got)
+		}
+		var order []string
+		for _, f := range p.Files {
+			order = append(order, filepath.Base(f.Path))
+		}
+		marks := 0
+		for _, f := range order {
+			if f == ".rig-crew-copy" {
+				marks++
+			}
+		}
+		if marks != 1 || order[0] != ".rig-crew-copy" {
+			t.Errorf("%s: order %v", level, order)
+		}
+	}
+	// Packs that share a skill agree on it.
+	activation(t, request(t, "global", []model.Pack{capA, capB}, capability("a", "shared"), capability("b", "shared")))
+
+	// A recorded copy without a mark, or with another, is out of date.
+	req, home, _ := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+	req.Above = []harness.Active{recorded("global", home, "s/SKILL.md")}
+	put(t, inSkills(home, "s", "SKILL.md"), "s")
+	mark := inSkills(home, "s", ".rig-crew-copy")
+	stale := func() []string {
+		t.Helper()
+		got, err := codex.New().StaleCopies(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, f := range got {
+			out = append(out, f.Path)
+		}
+		return out
+	}
+	if got := stale(); !slices.Equal(got, []string{mark}) {
+		t.Fatalf("no mark: stale %q", got)
+	}
+	put(t, mark, `{"skill":"s","files":["SKILL.md"]}`+"\n")
+	if got := stale(); got != nil {
+		t.Fatalf("stale %q", got)
+	}
+	put(t, mark, `{"skill":"t","files":["SKILL.md"]}`+"\n") // the same size
+	if got := stale(); !slices.Equal(got, []string{mark}) {
+		t.Fatalf("another mark: stale %q", got)
+	}
+	// A link to something endless is not read.
+	if runtime.GOOS != "windows" {
+		if err := os.Remove(mark); err != nil {
+			t.Fatal(err)
+		}
+		link(t, "/dev/zero", mark)
+		if got := stale(); !slices.Equal(got, []string{mark}) {
+			t.Fatalf("endless: stale %q", got)
+		}
+	}
+}

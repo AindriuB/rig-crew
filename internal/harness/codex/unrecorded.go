@@ -183,6 +183,12 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 		if rel, err := filepath.Rel(realRoot, real); err == nil && filepath.IsLocal(rel) {
 			dir = filepath.Join(root, rel)
 		}
+		// A folder that cannot be listed shows Codex nothing, so its mark is not read.
+		entries, err := fs.ReadDir(at.FS, f.rel)
+		if err != nil {
+			cannot(dir, "it cannot be read")
+			continue
+		}
 		m, why := readMark(at.FS, f.rel, dir)
 		if why != "" {
 			cannot(filepath.Join(dir, markFile), why)
@@ -201,11 +207,6 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 				}
 				copies = append(copies, c)
 			}
-		}
-		entries, err := fs.ReadDir(at.FS, f.rel)
-		if err != nil {
-			cannot(dir, "it cannot be read")
-			continue
 		}
 		if f.depth == maxDepth {
 			continue
