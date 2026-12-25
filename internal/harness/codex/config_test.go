@@ -99,6 +99,7 @@ func TestCodexConfig_IncludeFilters(t *testing.T) {
 		"not a prefix":    {"shell_environment_policy.include_only = [\"RIG\", \"ACTOR\", \"RIG.*\"]", only, "RIG"},
 		"suffixes only":   {"shell_environment_policy.include_only = [\"ACTOR\", \"WORKFLOW\"]", only, "ACTOR"},
 		"one character":   {"shell_environment_policy.include_only = [\"RIG?*\", \"RIG_ACTOR?\"]\nx=1", "", ""},
+		"one too few":     {"shell_environment_policy.include_only = [\"RIG_ACTOR?\", \"RIG_WORKFLOW\"]", only, "RIG_ACTOR"},
 		"filters table":   {"[shell_environment_policy.filters]\n\"PATH\" = \"include\"\nRIG_ACTOR = \"exclude\"\n", filters, "PATH"},
 		"filters dotted":  {"shell_environment_policy.filters.\"PATH\" = 'include'\n", filters, "PATH"},
 		"filters in head": {"[shell_environment_policy]\nfilters.PATH = \"include\"\n", filters, "PATH"},
@@ -169,6 +170,11 @@ func TestCodexConfig_DisabledSkills(t *testing.T) {
 		"relative path": entry("path = '../.agents/skills/s/SKILL.md'\nenabled = false"),
 		"second entry":  entry("name = \"other\"\nenabled = false") + entry("name = \"s\"\nenabled = false"),
 		"off again":     entry("name = \"s\"\nenabled = true") + entry("path = '"+path+"'\nenabled = false"),
+		// Codex takes unknown keys, and these settings beside the entries.
+		"unknown keys": "[skills]\nother = 1\ninclude_instructions = false\nmax_context_tokens = 1_000\n" +
+			"catalog_layout = 'descriptions_and_names'\nbundled = { enabled = false }\n" + entry("name = \"s\"\nenabled = false\nother.x = 1"),
+		"other settings": "skills.catalog_layout = \"legacy\"\nskills.bundled.other = 1\n[skills.bundled]\nenabled = true\n" +
+			"[skills.more]\nx = 1\n" + entry("name = \"s\"\nenabled = false") + "[skills.descriptions]\n",
 	} {
 		req := configured(t)
 		before := sessionArgs(t, req)
@@ -184,7 +190,6 @@ func TestCodexConfig_DisabledSkills(t *testing.T) {
 
 	for name, text := range map[string]string{
 		"enabled":          entry("name = \"s\"\nenabled = true"),
-		"no enabled":       entry("name = \"s\""),
 		"another skill":    entry("name = \"other\"\nenabled = false"),
 		"another path":     entry("path = '" + skillAt(home, "other") + "'\nenabled = false"),
 		"skill folder":     entry("path = '" + filepath.Dir(path) + "'\nenabled = false"),
@@ -193,7 +198,6 @@ func TestCodexConfig_DisabledSkills(t *testing.T) {
 		"empty name":       entry("name = \" \"\nenabled = false"),
 		"switched back on": entry("name = \"s\"\nenabled = false") + entry("path = '"+path+"'\nenabled = true"),
 		"back on by name":  entry("name = \"s\"\nenabled = false") + entry("name = \"s\"\nenabled = true"),
-		"a table after":    entry("name = \"s\"") + "[other]\nenabled = false\n",
 	} {
 		req := configured(t)
 		inHome(req, userToml, text)
@@ -204,7 +208,7 @@ func TestCodexConfig_DisabledSkills(t *testing.T) {
 
 	// An entry that Codex ignores does not undo an earlier one.
 	req0 := configured(t)
-	inHome(req0, userToml, entry("name = \"s\"\nenabled = false")+entry("name = \"s\""))
+	inHome(req0, userToml, entry("name = \"s\"\nenabled = false")+entry("name = \"s\"\npath = '"+path+"'\nenabled = true"))
 	wantReports(t, reported(t, req0), skillWords(userPath, "s"))
 
 	// A skill with no recorded copy has no path for an entry to match.
@@ -229,6 +233,110 @@ func TestCodexConfig_DisabledSkills(t *testing.T) {
 	role := session(t, []model.Pack{po}, rolePack())
 	inHome(role, userToml, entry("name = \"rig-crew-po\"\nenabled = false")+entry("name = \"discover\"\nenabled = false"))
 	wantReports(t, reported(t, role), skillWords(userPath, "discover"))
+}
+
+func TestCodexConfig_DroppedSkillsTableHasNoRules(t *testing.T) {
+	const off = "[[skills.config]]\nname = \"s\"\nenabled = false\n"
+	const on = "[[skills.config]]\nname = \"s\"\nenabled = true\n"
+	unread := unreadWords(userPath, " skills.config in a form")
+	named := filepath.Join(home, ".codex", "n.config.toml")
+	for _, bad := range []string{
+		"[[skills.config]]\nname = \"other\"\n",
+		"[[skills.config]]\nname = \"other\"\nenabled = 1\n",
+		"[skills]\nmax_context_tokens = 0\n",
+	} {
+		req := configured(t)
+		inHome(req, userToml, bad+off)
+		wantReports(t, reported(t, req), unread)
+
+		// The other file's table still counts.
+		req.Args = []string{"-p", "n"}
+		inHome(req, ".codex/n.config.toml", off)
+		wantReports(t, reported(t, req), unread, skillWords(named, "s"))
+
+		// A dropped table switches nothing back on either.
+		inHome(req, userToml, off)
+		inHome(req, ".codex/n.config.toml", bad+on)
+		wantReports(t, reported(t, req), unreadWords(named, " skills.config in a form"), skillWords(userPath, "s"))
+	}
+}
+
+// Codex makes a path absolute, `..` and all, before it follows links.
+func TestCodexConfig_DisabledSkillPathBases(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	userHome := filepath.Join(root, "home")
+	entry := func(path string) string { return "[[skills.config]]\npath = '" + path + "'\nenabled = false\n" }
+	session := func() harness.ActivationRequest {
+		req := configured(t)
+		req.Scope.Home = userHome
+		req.Above = []harness.Active{copies("global", userHome, "s")}
+		return req
+	}
+	userFile := filepath.Join(userHome, ".codex", "config.toml")
+
+	// On Windows a rooted path is on the drive of the config folder.
+	req := session()
+	inHome(req, userToml, entry(strings.TrimPrefix(skillAt(userHome, "s"), filepath.VolumeName(userHome))))
+	wantReports(t, reported(t, req), skillWords(userFile, "s"))
+
+	away := filepath.Join(root, "away", "deep")
+	if err := os.MkdirAll(away, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(userHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(away, filepath.Join(userHome, "link")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+
+	// link/.. is the home folder, not the folder above the link's target, even
+	// with a skill of the same name there.
+	decoy := skillAt(filepath.Join(root, "away"), "s")
+	if err := os.MkdirAll(filepath.Dir(decoy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(decoy, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req = session()
+	sep := string(filepath.Separator)
+	inHome(req, userToml, entry(userHome+sep+"link"+sep+".."+sep+strings.TrimPrefix(skillAt(userHome, "s"), userHome+sep)))
+	wantReports(t, reported(t, req), skillWords(userFile, "s"))
+
+	// Without CODEX_HOME, a linked .codex is the base as it is written.
+	if err := os.Symlink(away, filepath.Join(userHome, ".codex")); err != nil {
+		t.Fatal(err)
+	}
+	req = session()
+	inHome(req, userToml, entry("../.agents/skills/s/SKILL.md"))
+	wantReports(t, reported(t, req), skillWords(userFile, "s"))
+
+	// A relative path starts from CODEX_HOME with its links followed.
+	linked := filepath.Join(userHome, "codex")
+	real := filepath.Join(userHome, "a", "b")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, linked); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(real, skillAt(userHome, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = session()
+	req.Getenv = func(k string) string {
+		if k == "CODEX_HOME" {
+			return linked
+		}
+		return ""
+	}
+	inHome(req, "codex/config.toml", entry(rel))
+	wantReports(t, reported(t, req), skillWords(filepath.Join(linked, "config.toml"), "s"))
 }
 
 func TestCodexConfig_DisabledSkillThroughALink(t *testing.T) {
@@ -321,6 +429,27 @@ func TestCodexConfig_UnreadableForms(t *testing.T) {
 		{"[[skills.config]]\nname = s\nenabled = false", skills},
 		{"[[skills.config]]\nname = \"s\"\nenabled = \"false\"", skills},
 		{"[[skills.config]]\nname.x = \"s\"\nenabled = false", skills},
+		// Codex needs enabled, and drops the file's skills table without it.
+		{"[[skills.config]]\nname = \"s\"", skills},
+		{"[[skills.config]]\nname = \"s\"\n[other]\nenabled = false", skills},
+		{"[[skills.config]]", skills},
+		// It drops it too for another setting of the wrong type.
+		{"skills.include_instructions = \"yes\"", skills},
+		{"skills.include_instructions.x = true", skills},
+		{"[skills.include_instructions]", skills},
+		{"skills.max_context_tokens = 0", skills},
+		{"skills.max_context_tokens = -1", skills},
+		{"skills.max_context_tokens = 1.5", skills},
+		{"skills.max_context_tokens = \"1\"", skills},
+		{"skills.catalog_layout = \"grouped\"", skills},
+		{"skills.catalog_layout = 1", skills},
+		{"skills.bundled = true", skills},
+		{"skills.bundled = { enabled = \"no\" }", skills},
+		{"skills.bundled.enabled = 1", skills},
+		{"skills.bundled.enabled.x = true", skills},
+		{"[skills.bundled.enabled]", skills},
+		{"[[skills.bundled]]", skills},
+		{"[[skills]]", skills},
 	} {
 		req := configured(t)
 		inHome(req, userToml, tc.text)

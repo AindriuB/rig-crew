@@ -38,6 +38,7 @@ type skillRule struct {
 	hasName, hasPath bool
 	enabled          string // "true", "false" or "" if the entry has none
 	file             string // the config file it is in
+	base             string // what Codex starts a relative path from
 }
 
 // searched is what one config file holds of the keys looked for.
@@ -110,6 +111,13 @@ func (c *configCheck) userFiles(req harness.ActivationRequest) {
 	for _, n := range names {
 		c.file(req.HomeFS, path.Join(filepath.ToSlash(rel), n), filepath.Join(dir, n), true)
 	}
+	// Codex follows the links of a CODEX_HOME that is set, and not of ~/.codex.
+	if req.Getenv != nil && req.Getenv("CODEX_HOME") != "" {
+		base := resolved(dir)
+		for _, r := range c.rules {
+			r.base = base
+		}
+	}
 }
 
 // file searches one file, named full in the reports, and only once.
@@ -151,8 +159,12 @@ func (c *configCheck) file(fsys fs.FS, name, full string, user bool) {
 			"so rig could then record the Git user or use another workflow; rig-crew does not prevent this",
 			shown(full), key, strings.Join(list, ", "), strings.Join(dropped, " and "))
 	}
+	// Codex may drop the whole table of a file for one entry, so none counts.
+	if found.unread[skillsKey] {
+		return
+	}
 	for _, r := range found.rules {
-		r.file = full
+		r.file, r.base = full, filepath.Dir(full)
 		c.rules = append(c.rules, r)
 	}
 }
@@ -210,7 +222,7 @@ func (c *configCheck) skills(req harness.ActivationRequest) {
 	paths := make([]string, len(c.rules))
 	for i, r := range c.rules {
 		if r.hasPath {
-			paths[i] = resolved(configPath(r.path, req.Scope.Home, filepath.Dir(r.file)))
+			paths[i] = resolved(configPath(r.path, req.Scope.Home, r.base))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(skills)) {
@@ -220,7 +232,7 @@ func (c *configCheck) skills(req harness.ActivationRequest) {
 		var last *skillRule
 		for i, r := range c.rules {
 			// Codex ignores an entry with both selectors.
-			if r.enabled == "" || r.hasName && r.hasPath {
+			if r.hasName && r.hasPath {
 				continue
 			}
 			if strings.TrimSpace(r.name) == name || r.hasPath && paths[i] == used[name] {
@@ -234,13 +246,18 @@ func (c *configCheck) skills(req harness.ActivationRequest) {
 	}
 }
 
-// configPath is a path written in a config file in dir, as Codex reads it.
+// configPath is a path written in a config file, with dir as its base, as Codex
+// makes it absolute: `..` is taken out before any link is followed.
 func configPath(p, home, dir string) string {
 	if rest, ok := strings.CutPrefix(filepath.ToSlash(p), "~/"); ok {
 		return filepath.Join(home, rest)
 	}
-	if filepath.IsAbs(p) || p != "" && os.IsPathSeparator(p[0]) {
-		return p
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	// Rooted and not absolute is Windows only: the drive is that of dir.
+	if p != "" && os.IsPathSeparator(p[0]) {
+		return filepath.Join(filepath.VolumeName(dir), p)
 	}
 	return filepath.Join(dir, p)
 }
@@ -446,6 +463,11 @@ func searchConfig(data string, skills bool) searched {
 			}
 			entry = nil
 			table, _, _ = readKey(st.toks[from:])
+			// The config tables are judged below.
+			if skills && len(table) > 0 && table[0] == "skills" && !under(table, "skills", "config") &&
+				!skillsSetting(table, header(array)) {
+				found.unread[skillsKey] = true
+			}
 			switch {
 			case under(table, policyTable, "include_only"):
 				found.unread[includeOnlyKey] = true
@@ -480,12 +502,63 @@ func searchConfig(data string, skills bool) searched {
 				if mentions(value, "config") {
 					found.unread["skills"] = true
 				}
-			} else if full[1] == "config" && !(len(full) == 2 && empty(value, '[', ']')) {
+			} else if !skillsSetting(full, value) {
 				found.unread[skillsKey] = true
 			}
 		}
 	}
+	// Codex has no default for enabled.
+	for _, r := range found.rules {
+		if r.enabled == "" {
+			found.unread[skillsKey] = true
+		}
+	}
 	return found
+}
+
+// header is the value that a table header gives its key.
+func header(array bool) []token {
+	if array {
+		return []token{{kind: '['}, {kind: '{'}, {kind: '}'}, {kind: ']'}}
+	}
+	return []token{{kind: '{'}, {kind: '}'}}
+}
+
+// skillsSetting reports that Codex can read this value of a key under skills. A
+// setting of the wrong type drops the entries with it. Unknown keys are taken.
+func skillsSetting(key []string, value []token) bool {
+	table := len(value) > 1 && value[0].kind == '{' && value[len(value)-1].kind == '}'
+	if len(key) < 2 {
+		return table
+	}
+	word, _ := one(value, 'w')
+	isBool := word == "true" || word == "false"
+	switch key[1] {
+	case "config":
+		return len(key) == 2 && empty(value, '[', ']')
+	case "include_instructions":
+		return len(key) == 2 && isBool
+	case "max_context_tokens":
+		n, err := strconv.ParseInt(word, 0, 64)
+		return len(key) == 2 && err == nil && n > 0
+	case "catalog_layout":
+		s, _ := one(value, 's')
+		return len(key) == 2 && slices.Contains([]string{"legacy", "descriptions", "descriptions_and_names"}, s)
+	case "bundled":
+		switch {
+		case len(key) == 2:
+			for i := 0; i+2 < len(value); i++ {
+				if value[i].text == "enabled" && value[i+1].kind == '=' &&
+					value[i+2].text != "true" && value[i+2].text != "false" {
+					return false
+				}
+			}
+			return table
+		case key[2] == "enabled":
+			return len(key) == 3 && isBool
+		}
+	}
+	return true
 }
 
 // policy reads a key of shell_environment_policy.
