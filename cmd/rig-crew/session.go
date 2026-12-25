@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -115,6 +116,12 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if err != nil {
 		return fail(err)
 	}
+	// An error can come with a path: a match in the current folder.
+	file, _ := exec.LookPath(command[0])
+	if unsafeBatchFile(runtime.GOOS, file, command[1:], rest) {
+		return fail(fmt.Errorf("%s is a Windows batch file, and batch files do not pass the role's instructions through safely; "+
+			"give the path of the real executable in its place", showText(file)))
+	}
 	argv := append([]string{command[0]}, rest...)
 	if *dryRun {
 		if _, err := install.Apply(ctx, p, install.Options{DryRun: true}); err != nil {
@@ -147,6 +154,20 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		cmd.Stdin = os.Stdin
 	}
 	return runChild(cmd, signals, stderr)
+}
+
+// unsafeBatchFile reports that file is a Windows batch file and that final adds
+// to user's arguments one holding a double quote. A batch file does not read Go's
+// quoting back, so the text of such an argument could run as a command.
+func unsafeBatchFile(goos, file string, user, final []string) bool {
+	// Windows drops trailing dots and spaces from a file name.
+	name := strings.ToLower(strings.TrimRight(file, ". "))
+	if goos != "windows" || !strings.HasSuffix(name, ".cmd") && !strings.HasSuffix(name, ".bat") {
+		return false
+	}
+	return slices.ContainsFunc(final, func(a string) bool {
+		return strings.Contains(a, `"`) && !slices.Contains(user, a)
+	})
 }
 
 // printDryRun names what run would write and start. The session name is an

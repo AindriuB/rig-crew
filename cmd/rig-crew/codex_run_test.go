@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +26,7 @@ type codexRun struct {
 	*env
 	repo    string          // the project's real path
 	adapter harness.Harness // the Codex adapter run uses
+	command string          // what run starts
 }
 
 func newCodexRun(t *testing.T) *codexRun {
@@ -31,7 +36,7 @@ func newCodexRun(t *testing.T) *codexRun {
 	if err := os.Mkdir(filepath.Join(e.proj, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &codexRun{env: e, repo: realPath(t, e.proj), adapter: codex.New()}
+	return &codexRun{env: e, repo: realPath(t, e.proj), adapter: codex.New(), command: os.Args[0]}
 }
 
 // session is rig-crew run in cwd; user is what follows the command name.
@@ -41,7 +46,7 @@ func (c *codexRun) session(cwd, profile string, flags []string, user ...string) 
 		Registry: harness.NewRegistry(claude.New(), c.adapter), Rig: c.fake,
 		Cwd: func() (string, error) { return cwd, nil }, Stdin: strings.NewReader("")}
 	args := append([]string{"run", "--profile", profile, "--harness", "codex"}, flags...)
-	args = append(append(args, "--", os.Args[0]), user...)
+	args = append(append(args, "--", c.command), user...)
 	code := run(context.Background(), args, &out, &errb, d)
 	return code, out.String(), errb.String()
 }
@@ -760,6 +765,67 @@ func TestCodexRun_RecordClearedAfterwards(t *testing.T) {
 	out, _ := c.ok(t, "use", "--off", "--session", s[0])
 	if !strings.Contains(out, "session "+s[0]+" cleared") || len(c.sessions(t)) != 0 || !reflect.DeepEqual(before, kept()) {
 		t.Fatalf("out %q", out)
+	}
+}
+
+func TestRun_BatchFileDecision(t *testing.T) {
+	added := []string{"-c", `k="v"`}
+	own := []string{`say "hi"`}
+	for _, tc := range []struct {
+		name, goos, file string
+		user, final      []string
+		want             bool
+	}{
+		{"cmd", "windows", `C:\x\codex.cmd`, nil, added, true},
+		{"bat", "windows", `C:\x\codex.bat`, nil, added, true},
+		{"any case", "windows", `C:\x\codex.CmD`, nil, added, true},
+		{"trailing dots", "windows", `C:\x\codex.cmd..`, nil, added, true},
+		{"trailing spaces", "windows", `C:\x\codex.bat  `, nil, added, true},
+		{"trailing both", "windows", `C:\x\codex.cmd . `, nil, added, true},
+		{"added among the user's", "windows", `codex.cmd`, own, append(slices.Clone(added), own...), true},
+		{"linux", "linux", `/x/codex.cmd`, nil, added, false},
+		{"darwin", "darwin", `/x/codex.bat`, nil, added, false},
+		{"exe", "windows", `C:\x\codex.exe`, nil, added, false},
+		{"not an extension", "windows", `C:\x\codexcmd`, nil, added, false},
+		{"no path", "windows", "", nil, added, false},
+		{"only the user's quote", "windows", `codex.cmd`, own, append([]string{"-C", "d"}, own...), false},
+		{"no quote", "windows", `codex.cmd`, nil, []string{"--settings", "f"}, false},
+	} {
+		if got := unsafeBatchFile(tc.goos, tc.file, tc.user, tc.final); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCodexRun_BatchFileRefused(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows runs batch files")
+	}
+	c := newCodexRun(t)
+	c.activate(t, "product-owner", "")
+	bin, ran := t.TempDir(), filepath.Join(t.TempDir(), "ran")
+	script := filepath.Join(bin, "codex.cmd")
+	writeFile(t, script, "@echo off\r\necho ran>\""+ran+"\"\r\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The script does leave its mark, so a missing one means it never ran.
+	if err := exec.Command(script).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ran); err != nil {
+		t.Fatal(err)
+	}
+	// What run resolves, spelt as PATH spells it.
+	file, err := exec.LookPath("codex")
+	if err != nil || !strings.EqualFold(file, script) {
+		t.Fatalf("codex is %q (%v), want %q", file, err, script)
+	}
+	c.command = "codex"
+	errs := c.stopped(t, c.repo, "product-owner", []string{showText(file), "batch file", "real executable"})
+	if strings.Contains(errs, "RIG_ACTOR") {
+		t.Fatalf("pack text printed: %q", errs)
+	}
+	if _, err := os.Stat(ran); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the batch file ran: %v", err)
 	}
 }
 
