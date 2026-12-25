@@ -19,7 +19,7 @@ import (
 	"github.com/AindriuB/rig-crew/internal/plan"
 )
 
-const runUsage = "usage: rig-crew run --profile <profile>[,<profile>] [--harness claude] [--dry-run] -- <cmd> [args...]"
+const runUsage = "usage: rig-crew run --profile <profile>[,<profile>] [--harness claude] [--dry-run] [--replace-instructions] -- <cmd> [args...]"
 
 // clearCommand clears the record of a session that run could not.
 func clearCommand(name string) string { return "rig-crew use --off --session " + quoteArg(name) }
@@ -38,8 +38,9 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	f := flag.NewFlagSet("rig-crew run", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	list := f.String("profile", "", "comma-separated profile names")
-	harnessName := f.String("harness", "claude", "harness name")
+	harnessName := f.String("harness", defaultHarness, "harness name")
 	dryRun := f.Bool("dry-run", false, "check and print, write and start nothing")
+	replace := f.Bool("replace-instructions", false, "let the session replace your own developer instructions")
 	if f.Parse(args[:at]) != nil || f.NArg() > 0 {
 		return usageErr()
 	}
@@ -90,14 +91,21 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	}
 	above := lessSpecific(st, h.Name(), dir)
 	name := fmt.Sprintf("run-%d-%s", os.Getpid(), rand.Text()[:8])
-	req, err := a.request(install.LevelSession, homeScope(home), set, packsOf(above), name, dir)
+	// Base is the folder the session works in.
+	req, err := a.request(install.LevelSession, plan.Scope{Base: dir, Home: home}, set, packsOf(above), name, dir)
 	if err != nil {
 		return fail(err)
 	}
-	req.Args = command[1:]
+	req.Args, req.ReplaceInstructions = command[1:], *replace
 	p, err := h.RenderActivation(c, req)
 	if err != nil {
 		return fail(err)
+	}
+	// After the render, which refuses a set that no use could switch on.
+	if h.Traits().CopiesPacks {
+		if err := checkFresh(ctx, d, c, home, st, h, set, req.Folders, dir); err != nil {
+			return fail(err)
+		}
 	}
 	for _, r := range append(p.Reports, a.denyReports(above, set)...) {
 		fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)

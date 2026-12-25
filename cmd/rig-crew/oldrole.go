@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -21,7 +22,12 @@ func checkNoOldRole(h harness.Harness, home string, folders []string) error {
 	}
 	var found strings.Builder
 	look := func(scope plan.Scope, level, where string) error {
-		roles, err := install.ReadV1(h.Root(scope))
+		root := h.Root(scope)
+		roles, err := install.ReadV1(root)
+		if link := (*install.SymlinkError)(nil); errors.As(err, &link) && link.Path == root {
+			// run writes nothing there, so "refusing to write through it" would be wrong.
+			return ownLines(showText(root) + " is a symlink or junction, so rig-crew cannot check for an older install --role behind the link; make it a real folder")
+		}
 		if err != nil {
 			return err
 		}

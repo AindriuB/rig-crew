@@ -188,8 +188,13 @@ func TestCodexSession_PlanHasNoFiles(t *testing.T) {
 		t.Errorf("reports %v", codes)
 	}
 
+	unknown := session(t, []model.Pack{capA}, capability("a", "s"))
+	unknown.Level = "elsewhere"
+	_, err := codex.New().RenderActivation(nil, unknown)
+	wantWords(t, err, `"elsewhere"`)
+
 	// Two roles are refused for a session too.
-	_, err := codex.New().RenderActivation(nil, session(t, []model.Pack{po, tl}, rolePack(), pk{name: "tl", entry: "rig-crew-tl"}))
+	_, err = codex.New().RenderActivation(nil, session(t, []model.Pack{po, tl}, rolePack(), pk{name: "tl", entry: "rig-crew-tl"}))
 	wantWords(t, err, `"po"`, `"tl"`)
 }
 
@@ -200,6 +205,7 @@ func TestCodexSession_SkillsSwitchedOff(t *testing.T) {
 		copies("project", repo, "rig-crew-po", "build"),
 		copies("project", aboveIt, "discover", "ignored"),
 		copies("project", filepath.Join(repo, "sibling"), "discover", "ignored"),
+		{Level: "global", Files: []string{filepath.Join(home, "not-a-skill")}},
 	}
 	want := []string{
 		skillAt(home, "other"), skillAt(home, "rig-crew-po"), skillAt(home, "rig-crew-tl"),
