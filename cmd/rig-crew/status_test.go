@@ -24,7 +24,7 @@ func (e *env) status(t *testing.T, args ...string) statusOut {
 func TestStatus_NothingInstalled(t *testing.T) {
 	e := newEnv(t)
 	s := e.status(t)
-	if len(s.Installed)+len(s.Projects)+len(s.Stale)+len(s.Outdated)+len(s.Sessions) != 0 || s.Global != nil {
+	if len(s.Installed)+len(s.Projects)+len(s.Stale)+len(s.Outdated)+len(s.Sessions) != 0 || len(s.Global) != 0 {
 		t.Fatalf("%+v", s)
 	}
 	e.ok(t, "status")
@@ -44,8 +44,11 @@ func TestStatus_ShowsInstalledActiveAndSizes(t *testing.T) {
 	if !reflect.DeepEqual(s.Installed, []installedOut{{"one", []string{"claude"}}, {"two", []string{"claude"}}}) {
 		t.Fatalf("installed %+v", s.Installed)
 	}
-	g := s.Global
-	if g == nil || !reflect.DeepEqual(g.Profiles, []string{"one", "two"}) || !reflect.DeepEqual(g.Packs, []string{"one", "two"}) || g.AlwaysBytes != 8 {
+	if len(s.Global) != 1 {
+		t.Fatalf("global %+v", s.Global)
+	}
+	g := s.Global[0]
+	if !reflect.DeepEqual(g.Profiles, []string{"one", "two"}) || !reflect.DeepEqual(g.Packs, []string{"one", "two"}) || g.AlwaysBytes != 8 {
 		t.Fatalf("global %+v", g)
 	}
 	if len(s.Projects) != 2 {
@@ -76,7 +79,7 @@ func TestStatus_NamesAPackMissingFromTheCatalog(t *testing.T) {
 	if err := os.Remove(filepath.Join(e.home, ownState, "profiles", "one.json")); err != nil {
 		t.Fatal(err)
 	}
-	if g := e.status(t).Global; g == nil || !reflect.DeepEqual(g.Unknown, []string{"one"}) {
+	if g := e.status(t).Global; len(g) != 1 || !reflect.DeepEqual(g[0].Unknown, []string{"one"}) {
 		t.Fatalf("global %+v", g)
 	}
 	out, _ := e.ok(t, "status")

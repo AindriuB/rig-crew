@@ -30,13 +30,14 @@ type levelOut struct {
 
 type sessionOut struct {
 	Name     string   `json:"name"`
+	Harness  string   `json:"harness"`
 	Profiles []string `json:"profiles"`
 	Command  string   `json:"command"` // to run only once the session has ended
 }
 
 type statusOut struct {
 	Installed []installedOut `json:"installed"`
-	Global    *levelOut      `json:"global"`
+	Global    []levelOut     `json:"global"`
 	Projects  []levelOut     `json:"projects"`
 	Stale     []string       `json:"stale"`
 	Outdated  []outdatedOut  `json:"outdated"`
@@ -66,7 +67,7 @@ func (l levelOut) String() string {
 	if len(l.Unknown) > 0 {
 		s += " (not in the catalog: " + showNames(l.Unknown) + ")"
 	}
-	return s
+	return s + "  harness " + showName(l.Harness)
 }
 
 func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
@@ -94,7 +95,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	if err != nil {
 		return fail(err)
 	}
-	out := statusOut{Installed: []installedOut{}, Projects: []levelOut{}, Stale: st.Stale, Sessions: []sessionOut{}}
+	out := statusOut{Installed: []installedOut{}, Global: []levelOut{}, Projects: []levelOut{}, Stale: st.Stale, Sessions: []sessionOut{}}
 	installed := map[string][]string{} // harnesses by pack name
 	for _, p := range st.Packs {
 		if n, ok := packOwner(p.Owner); ok && p.Scope == "global" {
@@ -104,22 +105,20 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	for _, n := range slices.Sorted(maps.Keys(installed)) {
 		out.Installed = append(out.Installed, installedOut{n, installed[n]})
 	}
-	globalHarness, globalPacks := "", []string(nil)
 	for _, a := range activations(st) {
 		switch a.Level {
 		case install.LevelGlobal:
-			l := levelOf(c, a)
-			out.Global, globalHarness, globalPacks = &l, a.Harness, a.Packs
+			out.Global = append(out.Global, levelOf(c, a))
 		case install.LevelProject:
 			if project == "" || sameDir(project, a.Project) {
 				out.Projects = append(out.Projects, levelOf(c, a))
 			}
 		case install.LevelSession:
 			name := strings.TrimPrefix(a.Owner, "session:")
-			out.Sessions = append(out.Sessions, sessionOut{name, a.Profiles, clearCommand(name)})
+			out.Sessions = append(out.Sessions, sessionOut{name, a.Harness, a.Profiles, offCommand(install.LevelSession, name, a.Harness)})
 		}
 	}
-	out.Outdated = outdatedProjects(ctx, d, home, st, globalHarness, globalPacks)
+	out.Outdated = outdated(ctx, d, home, st, "", nil)
 	if *f.json {
 		return printJSON(stdout, out)
 	}
@@ -127,10 +126,11 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	for _, p := range out.Installed {
 		fmt.Fprintf(stdout, "  %s  %s\n", showName(p.Name), showNames(p.Harnesses))
 	}
-	if out.Global == nil {
+	if len(out.Global) == 0 {
 		fmt.Fprintln(stdout, "global: nothing active")
-	} else {
-		fmt.Fprintf(stdout, "global: %s\n", out.Global)
+	}
+	for _, l := range out.Global {
+		fmt.Fprintf(stdout, "global: %s\n", l)
 	}
 	for _, l := range out.Projects {
 		fmt.Fprintf(stdout, "project %s: %s\n", showText(l.Project), l)
@@ -145,7 +145,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		fmt.Fprintln(stdout, o)
 	}
 	for _, s := range out.Sessions {
-		fmt.Fprintf(stdout, "session %s: profiles %s; %s, run: %s\n", showName(s.Name), showNames(s.Profiles), sessionNote, showCommand(s.Command, "session name", s.Name))
+		fmt.Fprintf(stdout, "session %s: profiles %s  harness %s; %s, run: %s\n", showName(s.Name), showNames(s.Profiles), showName(s.Harness), sessionNote, showCommand(s.Command, "session name or harness", s.Name))
 	}
 	return 0
 }

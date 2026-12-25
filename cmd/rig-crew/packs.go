@@ -77,7 +77,7 @@ type packCmd struct {
 // parsePackCmd returns a non-zero exit code when the command cannot go on.
 func parsePackCmd(name string, args []string, stderr io.Writer, d deps) (*packCmd, int) {
 	c := &packCmd{cmdFlags: *newFlags(name, stderr, true, false, false, true)}
-	c.harness = c.fs.String("harness", "claude", "harness name")
+	c.harness = c.fs.String("harness", defaultHarness, "harness name")
 	c.fs.Bool("global", false, "use the home directory (the default, and the only choice)")
 	c.fs.String("project", "", "refused: packs install in the home directory only")
 	names, ok := parseMixed(c.fs, args)
@@ -87,7 +87,7 @@ func parsePackCmd(name string, args []string, stderr io.Writer, d deps) (*packCm
 	project := false
 	c.fs.Visit(func(f *flag.Flag) { project = project || f.Name == "project" })
 	if project {
-		fmt.Fprintf(stderr, "rig-crew %s: packs install in your home folder only; to choose packs for a project, run rig-crew use <profile> --project DIR\n", name)
+		fmt.Fprintf(stderr, "rig-crew %s: packs install in your home folder only; to choose packs for a project, run rig-crew use <profile> --project DIR%s\n", name, harnessFlag(*c.harness))
 		return nil, 2
 	}
 	if len(names) == 0 {
@@ -268,7 +268,7 @@ func runUninstallPacks(ctx context.Context, args []string, stdout, stderr io.Wri
 			return fail(fmt.Errorf("pack %q is not installed", n))
 		}
 	}
-	blockers, err := removalBlockers(c, st, cmd.names, slices.Sorted(maps.Keys(owners)))
+	blockers, err := removalBlockers(c, st, cmd.h.Name(), cmd.names, slices.Sorted(maps.Keys(owners)))
 	if err != nil {
 		return fail(err)
 	}
@@ -326,12 +326,12 @@ func installedPacks(st install.State, harnessName string) map[string]string {
 	return out
 }
 
-// removalBlockers says why the named packs cannot be removed.
-func removalBlockers(c *catalog.Catalog, st install.State, names, installed []string) ([]string, error) {
+// removalBlockers says why the named packs of one harness cannot be removed.
+func removalBlockers(c *catalog.Catalog, st install.State, harnessName string, names, installed []string) ([]string, error) {
 	var out []string
 	for _, n := range names {
 		for _, a := range activations(st) {
-			if slices.Contains(a.Packs, n) {
+			if a.Harness == harnessName && slices.Contains(a.Packs, n) {
 				out = append(out, fmt.Sprintf("pack %q is active %s", n, activeAt(a))+clearHint(a))
 			}
 		}
@@ -363,7 +363,7 @@ func clearHint(a install.ActivationState) string {
 		return ""
 	}
 	name := strings.TrimPrefix(a.Owner, "session:")
-	return "; once that session has ended, run: " + showCommand(clearCommand(name), "session name", name)
+	return "; once that session has ended, run: " + showCommand(offCommand(a.Level, name, a.Harness), "session name or harness", name)
 }
 
 // activeAt names the level of an activation, with its project or session.

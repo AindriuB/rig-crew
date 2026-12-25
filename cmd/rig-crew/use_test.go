@@ -666,7 +666,7 @@ func TestUse_ProjectManifestCannotPoseAsAnotherLevel(t *testing.T) {
 
 	check := func(s statusOut) {
 		t.Helper()
-		if s.Global == nil || !slices.Equal(s.Global.Profiles, []string{"one"}) || len(s.Sessions) != 0 {
+		if len(s.Global) != 1 || !slices.Equal(s.Global[0].Profiles, []string{"one"}) || len(s.Sessions) != 0 {
 			t.Fatalf("status %+v", s)
 		}
 	}
