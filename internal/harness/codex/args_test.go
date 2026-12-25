@@ -148,6 +148,25 @@ func TestCodexArgs_ResumeAndForkRefused(t *testing.T) {
 	}
 }
 
+func TestCodexArgs_QueueAndAgentsRefused(t *testing.T) {
+	const why = "cannot continue an earlier conversation, because it could belong to another role or worktree. " +
+		"rig holds the state of the work, so start a new session and it picks the work up from there"
+	for _, word := range []string{"queue", "agents"} {
+		for _, args := range [][]string{
+			{word}, {word, "--last"}, {word, "id", "do it"}, {"exec", word}, {"-m", "o3", word}, {"-C", "/w", word},
+			{"-m", word}, {"-C", word}, {"--cd", word}, {"-p", word}, {"-c", word},
+		} {
+			wantRefused(t, args, "codex: "+word+" is refused: a session "+why)
+		}
+		for _, args := range [][]string{{"--", word}, {"exec", "--", word}, {word + " the plan"}} {
+			mustRead(t, args)
+		}
+	}
+	for _, args := range configSpellings("agents.x=1") {
+		mustRead(t, args)
+	}
+}
+
 func TestCodexArgs_WorktreeRefused(t *testing.T) {
 	for _, opt := range [][]string{{"--worktree"}, {"--worktree=x"}} {
 		for _, args := range beforeAndAfterExec(opt) {
