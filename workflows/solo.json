@@ -205,24 +205,19 @@
         "product",
         "tech",
         "both"
-      ],
-      "context": true
+      ]
     },
     "kind": {
-      "type": "string",
-      "context": true
+      "type": "string"
     },
     "problem": {
-      "type": "text",
-      "context": true
+      "type": "text"
     },
     "source": {
-      "type": "string",
-      "context": true
+      "type": "string"
     },
     "audience": {
-      "type": "text",
-      "context": true
+      "type": "text"
     },
     "outcome": {
       "type": "text",
@@ -237,12 +232,10 @@
       "context": true
     },
     "priority": {
-      "type": "string",
-      "context": true
+      "type": "string"
     },
     "rationale": {
-      "type": "text",
-      "context": true
+      "type": "text"
     },
     "approach": {
       "type": "text",
@@ -257,8 +250,7 @@
       "context": true
     },
     "size": {
-      "type": "string",
-      "context": true
+      "type": "string"
     }
   },
   "findings": {

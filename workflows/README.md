@@ -11,7 +11,8 @@ is read here.
 New items start in `intake` and may move to `planned` at any time. Readiness is
 guidance, not a gate.
 
-The item contract fields below appear in `rig context`.
+Of the item contract fields below, only `outcome`, `scope`, `non-goals`,
+`approach`, `nfrs` and `risks` appear in `rig context`.
 
 | Field | Type |
 |---|---|
