@@ -20,10 +20,10 @@ func readArgs(args []string, cwd string) (dir, profile string, rest []string, at
 	if end < 0 {
 		end = len(args)
 	}
-	// First, so that neither is missed as the value of another option.
+	// First, so that none is missed as the value of another option.
 	for _, a := range args[:end] {
 		switch {
-		case a == "resume" || a == "fork":
+		case a == "resume" || a == "fork" || a == "queue" || a == "agents":
 			return "", "", nil, 0, fmt.Errorf("codex: %s is refused: a session cannot continue an earlier conversation, "+
 				"because it could belong to another role or worktree. rig holds the state of the work, "+
 				"so start a new session and it picks the work up from there", a)

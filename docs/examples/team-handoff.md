@@ -37,12 +37,55 @@ environment per command; it does not change the default workflow in the
 repository or Claude. If one person wears both hats, they can use both
 sessions. Keep roles in separate worktrees so the active role is unambiguous.
 
+### Start a session with `run`
+
+Instead of opening `codex` and naming the entry skill, you can have `rig-crew`
+start it. Run `use` first, as above, then in each worktree:
+
+```sh
+rig-crew run --profile product-owner --harness codex --replace-instructions -- codex
+rig-crew run --profile tech-lead --harness codex --replace-instructions -- codex
+```
+
+`run` gives that one session the role's rules as its developer instructions,
+sets `RIG_ACTOR` and `RIG_WORKFLOW` for its shell commands, and switches off
+skills that `use` copied but this session should not see, the entry skill among
+them. Your config files are not changed.
+
+- `--replace-instructions` lets the session's `developer_instructions` take the
+  place of any you have set yourself, for that session only. `run` asks for the
+  flag every time, whether or not you have any.
+- `run` starts new sessions only, and refuses `resume`, `fork`, `queue` and
+  `agents`. A new session picks the work up from rig. Do not switch to an older
+  conversation with `/resume` inside Codex: `run` cannot stop that, and the
+  conversation may belong to another role or worktree.
+- The session is told to check the actor variables before it first writes to
+  rig. That check is advice to the model, and rig accepts whatever actor it is
+  given.
+- A session opened in the Codex desktop app gets no role, steering or recorded
+  actor from `rig-crew`, though it can see the skills `use` copied.
+
+Before it starts Codex, `run` looks in your Codex config for two things that
+would undo part of the session: an environment include filter that drops
+`RIG_ACTOR` or `RIG_WORKFLOW`, and a session skill you have switched off. It
+reads `config.toml` in `CODEX_HOME` if that is inside your home folder, the
+`--profile` file you select, and each `.codex/config.toml` from the session's
+folder up to the repository root (for the filter only). It only warns. It is a
+search for a few keys, not a TOML reader, and it does not read system or managed
+config, so silence does not prove that your config is clear of both. A file
+it cannot read, or a key in a form it cannot read, is reported as not checked.
+
 To switch the roles off when the pilot is over:
 
 ```sh
 rig-crew use --off --project /path/to/product --harness codex
 rig-crew use --off --project /path/to/tech --harness codex
 ```
+
+Run `use --off` in a project before you move or rename its folder, and before
+`git clean` there, then run `use` again afterwards. `git clean` removes
+`rig-crew`'s record and leaves the skill copies, which Git ignores, and `run`
+cannot see copies in a folder that was moved or has no record.
 
 ## One support ticket
 
