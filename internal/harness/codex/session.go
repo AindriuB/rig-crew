@@ -124,7 +124,6 @@ func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool)
 		info, err := os.Stat(dir)
 		return err == nil && sameAs(used, info)
 	}
-	recorded := recordedFolders(req.Above)
 	// below reports that is holds for a folder that has file, under dir.
 	below := func(dir, file string, is func(string) bool) bool {
 		for d := filepath.Dir(file); len(d) > len(dir); d = filepath.Dir(d) {
@@ -138,7 +137,7 @@ func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool)
 	// own, or one the session uses.
 	another := func(dir string) bool {
 		info, err := os.Stat(dir)
-		return err == nil && (sameAs(used, info) || sameAs(recorded, info) || ownMarked(dir))
+		return err == nil && (sameAs(used, info) || ownMarked(dir))
 	}
 
 	off := map[string]bool{}

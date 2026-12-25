@@ -192,19 +192,15 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 			cannot(dir, "it cannot be read")
 			continue
 		}
-		var m *mark
-		// A mark in the skills folder itself counts for nothing.
-		if f.depth > 0 {
-			var why string
-			if m, why = readMark(at.FS, f.rel, dir); why != "" {
-				cannot(filepath.Join(dir, markFile), why)
-			}
+		m, why := readMark(at.FS, f.rel, dir)
+		if why != "" {
+			cannot(filepath.Join(dir, markFile), why)
 		}
 		if m != nil {
 			name := nameOnDisk(real)
 			info, err := os.Stat(dir)
-			// Another name is the user's renamed copy, so his own skill. A link
-			// may lead back to a skills folder, and one copy may be reached twice.
+			// Another name is the user's renamed copy, so his own skill. A mark in
+			// a skills folder counts for nothing, and one copy may be reached twice.
 			if err == nil && m.Skill == name && !isSkillsDir(real, name, info, rootInfo) &&
 				!slices.ContainsFunc(copies, func(c markedCopy) bool { return os.SameFile(c.info, info) }) {
 				if inside {

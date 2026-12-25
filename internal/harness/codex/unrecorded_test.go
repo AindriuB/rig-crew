@@ -434,6 +434,14 @@ func TestCodexUnrecorded_SkillsFolderMark(t *testing.T) {
 		t.Fatalf("off %q, with %s used", got, used)
 	}
 	wantCopies(t, repo, filepath.Dir(used))
+
+	// A skills folder that leads to a folder of another name is one still.
+	linked := realTemp(t)
+	kept := filepath.Join(realTemp(t), "kept")
+	put(t, filepath.Join(kept, ".rig-crew-copy"), `{"skill":"kept","files":["SKILL.md"]}`)
+	put(t, filepath.Join(kept, "SKILL.md"), "mine")
+	link(t, kept, inSkills(linked))
+	wantCopies(t, linked)
 }
 
 // A mark claims nothing in a folder that is a copy of its own, or one in use.
@@ -462,6 +470,20 @@ func TestCodexUnrecorded_CopyInsideACopy(t *testing.T) {
 		t.Fatalf("off %q, want %q", got, want)
 	}
 	req.Above = req.Above[:1]
+
+	// The copy in use stays on under a mark, though its own names another folder.
+	t.Run("in use under another name", func(t *testing.T) {
+		req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+		group := inSkills(repo, "group")
+		put(t, filepath.Join(group, ".rig-crew-copy"), `{"skill":"group","files":["t/SKILL.md"]}`)
+		marked(t, filepath.Join(group, "t"), "s")
+		link(t, filepath.Join(group, "t"), inSkills(repo, "s"))
+		req.Above = []harness.Active{recorded("project", repo, "s/SKILL.md")}
+		if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+			t.Fatalf("off %q", got)
+		}
+	})
+
 	// Nor does a record that lists a file in the copy in use.
 	req.Above = append(req.Above, recorded("project", repo, "group/s/added/SKILL.md"))
 	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, []string{filepath.Join(group, "SKILL.md")}) {
