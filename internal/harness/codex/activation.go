@@ -94,7 +94,7 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 	}
 
 	if req.Level == levelSession {
-		p.Reports = policyReports(req)
+		p.Reports = append(policyReports(req), configReports(req)...)
 		return p, nil
 	}
 
