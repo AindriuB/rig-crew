@@ -38,13 +38,18 @@ func printReports(stderr io.Writer, reports []plan.Report) {
 	}
 }
 
-// copyLines lists copies one to a line, and then what to do with them.
-func copyLines(copies []string, advice string) string {
+// copyList is copies, one to a line.
+func copyList(copies []string) string {
 	var b strings.Builder
 	for _, c := range copies {
 		b.WriteString("\n  " + showText(c))
 	}
-	return b.String() + "\n" + advice
+	return b.String()
+}
+
+// copyLines lists copies, and then says what to do with them.
+func copyLines(copies []string, advice string) string {
+	return copyList(copies) + "\n" + advice
 }
 
 // unusableRecord reports a record at the level that names another folder or
@@ -66,7 +71,7 @@ func useBlocked(st install.State, h harness.Harness, level, base, home string) (
 	if len(copies) == 0 {
 		return reports, nil
 	}
-	return reports, ownLines("copies that no rig-crew record lists are there, so nothing is changed:" + copyLines(copies, advice))
+	return reports, ownLines("copies that no record read here lists are there, so nothing is changed:" + copyLines(copies, advice))
 }
 
 // reportUnrecorded prints, for run, one report for each folder of the session
@@ -92,7 +97,9 @@ func reportUnrecorded(stderr io.Writer, h harness.Harness, st install.State, req
 		if at.Path == home {
 			command = offCommand(install.LevelGlobal, "", h.Name())
 		}
-		fmt.Fprintf(stderr, "report unrecorded-copies: %s holds skill copies that no rig-crew record lists, and they are switched off for this session; to list them, run: %s\n",
+		// run reads listed records only, and cannot say that no record lists them.
+		fmt.Fprintf(stderr, "report unrecorded-copies: %s holds skill copies that no record run reads lists, and they are switched off for this session; "+
+			"this command removes what rig-crew recorded there and then lists what is left, or says why it cannot: %s\n",
 			showText(at.Path), showCommand(command, "project path", at.Path))
 	}
 	return nil

@@ -172,6 +172,7 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 		depth int
 	}
 	realRoot := resolved(root)
+	rootInfo, _ := os.Stat(root)
 	queue := []folder{{skillsDir, 0}}
 	seen := map[string]bool{realRoot: true}
 	full := false
@@ -180,7 +181,9 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 		dir := filepath.Join(at.Path, filepath.FromSlash(f.rel))
 		real := resolved(dir)
 		// A folder inside the skills folder is named where it really is.
-		if rel, err := filepath.Rel(realRoot, real); err == nil && filepath.IsLocal(rel) {
+		rel, err := filepath.Rel(realRoot, real)
+		inside := err == nil && filepath.IsLocal(rel)
+		if inside {
 			dir = filepath.Join(root, rel)
 		}
 		// A folder that cannot be listed shows Codex nothing, so its mark is not read.
@@ -189,13 +192,24 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 			cannot(dir, "it cannot be read")
 			continue
 		}
-		m, why := readMark(at.FS, f.rel, dir)
-		if why != "" {
-			cannot(filepath.Join(dir, markFile), why)
+		var m *mark
+		// A mark in the skills folder itself counts for nothing.
+		if f.depth > 0 {
+			var why string
+			if m, why = readMark(at.FS, f.rel, dir); why != "" {
+				cannot(filepath.Join(dir, markFile), why)
+			}
 		}
-		// Another name is the user's renamed copy, so his own skill.
-		if m != nil && m.Skill == filepath.Base(real) {
-			if info, err := os.Stat(dir); err == nil {
+		if m != nil {
+			name := nameOnDisk(real)
+			info, err := os.Stat(dir)
+			// Another name is the user's renamed copy, so his own skill. A link
+			// may lead back to a skills folder, and one copy may be reached twice.
+			if err == nil && m.Skill == name && !isSkillsDir(real, name, info, rootInfo) &&
+				!slices.ContainsFunc(copies, func(c markedCopy) bool { return os.SameFile(c.info, info) }) {
+				if inside {
+					dir = filepath.Join(filepath.Dir(dir), name)
+				}
 				c := markedCopy{dir: dir, info: info}
 				for _, p := range m.Files {
 					if !fs.ValidPath(p) || path.Base(p) != skillFile {
@@ -242,6 +256,35 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 		}
 	}
 	return copies, reports()
+}
+
+// nameOnDisk is the name dir has in its parent. On a disk that ignores case, a
+// link may have written it another way.
+func nameOnDisk(dir string) string {
+	name := filepath.Base(dir)
+	entries, err := os.ReadDir(filepath.Dir(dir))
+	info, statErr := os.Stat(dir)
+	if err != nil || statErr != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name }) {
+		return name
+	}
+	for _, e := range entries {
+		if i, err := e.Info(); err == nil && os.SameFile(i, info) {
+			return e.Name()
+		}
+	}
+	return name
+}
+
+// isSkillsDir reports that the folder at real, with that name, is a skills folder.
+func isSkillsDir(real, name string, info, root os.FileInfo) bool {
+	return root != nil && os.SameFile(info, root) ||
+		strings.EqualFold(name, "skills") && strings.EqualFold(filepath.Base(filepath.Dir(real)), ".agents")
+}
+
+// ownMarked reports that dir has a mark that names it.
+func ownMarked(dir string) bool {
+	m, _ := readMark(os.DirFS(dir), ".", dir)
+	return m != nil && m.Skill == nameOnDisk(resolved(dir))
 }
 
 // readMark reads the mark of the folder rel of fsys, which is dir on disk. It

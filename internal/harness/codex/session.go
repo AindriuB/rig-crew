@@ -124,6 +124,22 @@ func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool)
 		info, err := os.Stat(dir)
 		return err == nil && sameAs(used, info)
 	}
+	recorded := recordedFolders(req.Above)
+	// below reports that is holds for a folder that has file, under dir.
+	below := func(dir, file string, is func(string) bool) bool {
+		for d := filepath.Dir(file); len(d) > len(dir); d = filepath.Dir(d) {
+			if is(d) {
+				return true
+			}
+		}
+		return false
+	}
+	// another is a folder that a mark above it has no claim on: a copy of its
+	// own, or one the session uses.
+	another := func(dir string) bool {
+		info, err := os.Stat(dir)
+		return err == nil && (sameAs(used, info) || sameAs(recorded, info) || ownMarked(dir))
+	}
 
 	off := map[string]bool{}
 	for _, a := range req.Above {
@@ -132,14 +148,20 @@ func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool)
 			if !ok || path.Base(file) != skillFile {
 				continue
 			}
-			rank, searched := ranks[filepath.Clean(filepath.FromSlash(base))]
+			rank, searched := rankOf(ranks, base)
 			near, has := nearest[name]
 			if !searched || skills[name] && !entries[name] && has && rank == near {
 				continue
 			}
 			dir := copyDir(base, name)
-			// A link leads out of the copy, to what may be the user's.
-			if _, linked := within(dir, file); !linked && !inUse(dir) {
+			// use writes real folders. One that is a link now leads to what may be
+			// the user's, so only the mark there can claim it.
+			if _, linked := within(filepath.FromSlash(base), path.Join(skillsDir, name)); linked {
+				continue
+			}
+			// A link below it leads out of the copy.
+			full := filepath.Join(dir, filepath.FromSlash(file))
+			if _, linked := within(dir, file); !linked && !inUse(dir) && !below(dir, full, inUse) {
 				off[f] = true
 			}
 		}
@@ -153,7 +175,9 @@ func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool)
 				continue
 			}
 			for _, f := range c.files {
-				off[f] = true
+				if !below(c.dir, f, another) {
+					off[f] = true
+				}
 			}
 		}
 	}
@@ -169,6 +193,26 @@ func folderRanks(req harness.ActivationRequest) map[string]int {
 	}
 	ranks[filepath.Clean(req.Scope.Home)] = len(req.Folders)
 	return ranks
+}
+
+// rankOf is the rank of the folder base, by any spelling of it, as the home
+// folder may have been given another way when it was recorded.
+func rankOf(ranks map[string]int, base string) (int, bool) {
+	base = filepath.Clean(filepath.FromSlash(base))
+	if r, ok := ranks[base]; ok {
+		return r, true
+	}
+	info, err := os.Stat(base)
+	if err != nil {
+		return 0, false
+	}
+	rank, found := 0, false
+	for dir, r := range ranks {
+		if i, err := os.Stat(dir); err == nil && os.SameFile(i, info) && (!found || r < rank) {
+			rank, found = r, true
+		}
+	}
+	return rank, found
 }
 
 // skillCopy is a recorded skill file in a folder Codex searches.
@@ -188,7 +232,7 @@ func recordedCopies(req harness.ActivationRequest) ([]skillCopy, map[string]int)
 			if !ok {
 				continue
 			}
-			rank, searched := ranks[filepath.Clean(filepath.FromSlash(base))]
+			rank, searched := rankOf(ranks, base)
 			if file != skillFile || !searched {
 				continue
 			}
@@ -293,7 +337,7 @@ func nearestHolding(req harness.ActivationRequest, packs []string) (string, int,
 		if a.Level == levelGlobal {
 			dir = req.Scope.Home
 		}
-		r, searched := ranks[filepath.Clean(dir)]
+		r, searched := rankOf(ranks, dir)
 		holds := slices.ContainsFunc(a.Packs, func(p string) bool { return slices.Contains(packs, p) })
 		if searched && holds && (!found || r < rank) {
 			base, rank, found = dir, r, true

@@ -293,6 +293,11 @@ func TestCodexSession_DeeperSkillFiles(t *testing.T) {
 	if got := off(t, sessionArgs(t, req)); !slices.Contains(got, inSkills(repo, "s", "ex", "SKILL.md")) {
 		t.Fatalf("nearer deeper alone: off %q", got)
 	}
+	// Nor does the session folder's own record, when no other lists the skill.
+	req.Above = []harness.Active{recorded("project", repo, "s/ex/SKILL.md")}
+	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, []string{inSkills(repo, "s", "ex", "SKILL.md")}) {
+		t.Fatalf("no copy listed: off %q", got)
+	}
 	req.Above = above
 
 	// A recorded file that a link now takes out of its copy is not the copy's.
@@ -413,4 +418,134 @@ func TestCodexSession_PathThatCannotBeWritten(t *testing.T) {
 	p := activation(t, req)
 	_, err := codex.New().SessionArgs(p, req)
 	wantWords(t, err, "cannot switch off", "UTF-8")
+}
+
+func TestCodexUnrecorded_SkillsFolderMark(t *testing.T) {
+	req, home, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+	used := marked(t, inSkills(repo, "s"), "s")
+	put(t, inSkills(repo, "mine", "SKILL.md"), "mine")
+	req.Above = []harness.Active{recorded("project", repo, "s/SKILL.md")}
+	// In this skills folder, and in one that a link leads to.
+	put(t, inSkills(repo, ".rig-crew-copy"), `{"skill":"skills","files":["s/SKILL.md","mine/SKILL.md"]}`)
+	put(t, inSkills(home, "theirs", "SKILL.md"), "mine")
+	put(t, inSkills(home, ".rig-crew-copy"), `{"skill":"skills","files":["theirs/SKILL.md"]}`)
+	link(t, inSkills(home), inSkills(repo, "other"))
+	if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+		t.Fatalf("off %q, with %s used", got, used)
+	}
+	wantCopies(t, repo, filepath.Dir(used))
+}
+
+// A mark claims nothing in a folder that is a copy of its own, or one in use.
+func TestCodexUnrecorded_CopyInsideACopy(t *testing.T) {
+	req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+	group := inSkills(repo, "group")
+	put(t, filepath.Join(group, ".rig-crew-copy"),
+		`{"skill":"group","files":["SKILL.md","own/added/SKILL.md","s/SKILL.md","s/added/SKILL.md"]}`)
+	for _, f := range []string{"SKILL.md", "own/added/SKILL.md", "s/added/SKILL.md"} {
+		put(t, filepath.Join(group, filepath.FromSlash(f)), "x")
+	}
+	put(t, filepath.Join(group, "own", ".rig-crew-copy"), `{"skill":"own","files":[]}`)
+	marked(t, filepath.Join(group, "s"), "s")
+	// The session's copy of s is a link to the one inside group.
+	link(t, filepath.Join(group, "s"), inSkills(repo, "s"))
+	req.Above = []harness.Active{recorded("project", repo, "s/SKILL.md")}
+	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, []string{filepath.Join(group, "SKILL.md")}) {
+		t.Fatalf("off %q", got)
+	}
+	// A mark inside a recorded copy does not keep the copy's file on.
+	put(t, inSkills(repo, "r", "sub", "SKILL.md"), "x")
+	put(t, inSkills(repo, "r", "sub", ".rig-crew-copy"), `{"skill":"sub","files":[]}`)
+	req.Above = append(req.Above, recorded("project", repo, "r/sub/SKILL.md"))
+	want := []string{filepath.Join(group, "SKILL.md"), inSkills(repo, "r", "sub", "SKILL.md")}
+	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, want) {
+		t.Fatalf("off %q, want %q", got, want)
+	}
+	req.Above = req.Above[:1]
+	// Nor does a record that lists a file in the copy in use.
+	req.Above = append(req.Above, recorded("project", repo, "group/s/added/SKILL.md"))
+	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, []string{filepath.Join(group, "SKILL.md")}) {
+		t.Fatalf("recorded: off %q", got)
+	}
+}
+
+// ignoresCase reports that dir is on a disk that takes a name in any case.
+func ignoresCase(t *testing.T, dir string) bool {
+	t.Helper()
+	put(t, filepath.Join(dir, "probe"), "")
+	_, err := os.Stat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
+func TestCodexUnrecorded_LinkInOtherCase(t *testing.T) {
+	base, other := realTemp(t), realTemp(t)
+	if !ignoresCase(t, base) {
+		t.Skip("this disk tells letter case apart")
+	}
+	marked(t, inSkills(base, "tech-shape"), "tech-shape")
+	link(t, inSkills(base, "Tech-Shape"), inSkills(other, "tech-shape"))
+	if got, messages := unrecorded(other); !slices.Equal(got, []string{inSkills(other, "tech-shape")}) {
+		t.Fatalf("another folder's: %q %v", got, messages)
+	}
+	// Beside the copy itself it is one copy, under its own name.
+	link(t, inSkills(base, "TECH-SHAPE"), inSkills(base, "a-link"))
+	wantCopies(t, base, inSkills(base, "tech-shape"))
+	// A link to the skills folder in another case is still that folder.
+	put(t, inSkills(base, ".rig-crew-copy"), `{"skill":"skills","files":[]}`)
+	link(t, filepath.Join(base, ".agents", "SKILLS"), inSkills(base, "again"))
+	wantCopies(t, base, inSkills(base, "tech-shape"))
+}
+
+func TestCodexUnrecorded_RecordedFolderNowALink(t *testing.T) {
+	req, home, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+	mine := filepath.Join(realTemp(t), "other")
+	put(t, filepath.Join(mine, "SKILL.md"), "mine")
+	link(t, mine, inSkills(repo, "other"))
+	req.Above = []harness.Active{recorded("project", repo, "other/SKILL.md")}
+	none := func(when string) {
+		t.Helper()
+		if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+			t.Fatalf("%s: off %q", when, got)
+		}
+	}
+	none("no mark")
+	put(t, filepath.Join(mine, ".rig-crew-copy"), `{"skill":"renamed","files":["SKILL.md"]}`)
+	none("a mark that names another folder")
+	marked(t, mine, "other")
+	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, []string{inSkills(repo, "other", "SKILL.md")}) {
+		t.Fatalf("marked: off %q", got)
+	}
+
+	// The skills folder itself now leads to the user's.
+	if err := os.Remove(inSkills(repo, "other")); err != nil {
+		t.Fatal(err)
+	}
+	theirs := realTemp(t)
+	put(t, filepath.Join(theirs, "other", "SKILL.md"), "mine")
+	link(t, theirs, inSkills(home))
+	req.Above = []harness.Active{recorded("global", home, "other/SKILL.md")}
+	none("a linked skills folder")
+
+	// Where the session's own copy should be, an unmarked link is out of date.
+	link(t, mine, inSkills(repo, "s"))
+	req.Above = []harness.Active{recorded("project", repo, "s/SKILL.md")}
+	if err := os.Remove(filepath.Join(mine, ".rig-crew-copy")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := codex.New().StaleCopies(req); err != nil || len(got) == 0 {
+		t.Fatalf("stale %v, err %v", got, err)
+	}
+}
+
+// The home folder may be given by another path than the one its record has.
+func TestCodexSession_HomeByAnotherPath(t *testing.T) {
+	req, home, _ := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+	marked(t, inSkills(home, "s"), "s")
+	req.Above = []harness.Active{recorded("global", home, "s/SKILL.md")}
+	other := filepath.Join(realTemp(t), "home")
+	link(t, home, other)
+	req.Scope.Home = other
+	if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+		t.Fatalf("off %q", got)
+	}
 }

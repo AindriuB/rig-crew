@@ -100,7 +100,8 @@ func oneReport(t *testing.T, errs, base string, global bool) {
 		command = "rig-crew use --off --global --harness codex"
 	}
 	got := reports(errs)
-	if len(got) != 1 || !strings.Contains(got[0], base) || !strings.Contains(got[0], command) {
+	if len(got) != 1 || !strings.Contains(got[0], base) || !strings.Contains(got[0], command) ||
+		!strings.Contains(got[0], "removes what rig-crew recorded there") {
 		t.Fatalf("reports %q, want one with %q and %q", got, base, command)
 	}
 }
@@ -476,7 +477,11 @@ func TestUnrecorded_NotActiveNamesAWayOut(t *testing.T) {
 				c.list(t)
 			}
 			errs := c.stopped(t, cwd, "product-owner", []string{"not active"})
-			wantListed(t, errs, folders(base, ownerSkills))
+			// run cannot know whether use will refuse, so it gives no other order.
+			if got := listedPaths(errs); !slices.Equal(got, folders(base, ownerSkills)) || strings.Contains(errs, "move each folder") {
+				t.Fatalf("listed %q: %s", got, errs)
+			}
+			unclaimed(t, errs)
 			command := printed(errs)
 			if len(command) != 1 {
 				t.Fatalf("commands %q", command)
@@ -487,11 +492,34 @@ func TestUnrecorded_NotActiveNamesAWayOut(t *testing.T) {
 				t.Fatalf("code=%d err=%q", code, refused)
 			}
 			wantListed(t, refused, folders(base, ownerSkills))
-			moveOut(t, listedPaths(errs))
+			moveOut(t, listedPaths(refused))
 			c.ok(t, shellWords(command[0])[1:]...)
 			c.started(t, cwd, "product-owner")
 		})
 	}
+}
+
+// unclaimed checks that run does not say what it cannot know.
+func unclaimed(t *testing.T, errs string) {
+	t.Helper()
+	if strings.Contains(errs, "rig-crew record lists") {
+		t.Fatalf("says that no record lists them: %s", errs)
+	}
+}
+
+// With the record right and the folder off the list, the printed command works.
+func TestUnrecorded_NotActiveWithTheListLost(t *testing.T) {
+	c := newCodexRun(t)
+	c.activate(t, "tech-lead", c.repo)
+	c.list(t)
+	errs := c.stopped(t, c.repo, "tech-lead", []string{"not active", "if that command is refused"})
+	unclaimed(t, errs)
+	command := printed(errs)
+	if len(command) != 1 {
+		t.Fatalf("commands %q", command)
+	}
+	c.ok(t, shellWords(command[0])[1:]...)
+	c.started(t, c.repo, "tech-lead")
 }
 
 // refusedCopies checks that args exits 1, changes nothing and lists the folders.
@@ -893,6 +921,7 @@ func TestUnrecorded_Edges(t *testing.T) {
 		copyTree(t, copied(c.home, "discover"), copied(c.home, "old", "discover"))
 		c.newer(t, "product-owner")
 		errs := c.stopped(t, c.repo, "product-owner", []string{"use cannot refresh it", copied(c.home, "old", "discover")})
+		unclaimed(t, errs)
 		wantPrinted(t, errs)
 	})
 	t.Run("a record of another folder is left to use", func(t *testing.T) {
