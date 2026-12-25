@@ -751,7 +751,7 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 		cur := c.get(d)
 		// cur.dir is false if the record read before the snapshot had nothing there.
 		if cur.exists && !(cur.dir && hasFileUnder(old, root, d)) {
-			c.conflict(d, "is already there and rig-crew did not make it; move it away, then run again")
+			c.conflict(d, "is already there and is not part of this activation; move it away, then run again")
 		}
 	}
 	inPlan := map[string]bool{}

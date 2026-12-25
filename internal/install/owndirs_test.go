@@ -69,7 +69,7 @@ func (e env) ownRefused(p plan.Plan, want ...string) {
 		var got []string
 		for _, c := range ce.Conflicts {
 			got = append(got, c.Path)
-			if !strings.Contains(c.Reason, "rig-crew did not make it") {
+			if !strings.Contains(c.Reason, "is not part of this activation") {
 				e.t.Fatalf("dry=%v: reason %q", dry, c.Reason)
 			}
 		}

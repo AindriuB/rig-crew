@@ -2,7 +2,6 @@
 package codex
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -32,11 +31,6 @@ func (*Harness) SessionDir(_ []string, cwd string) (string, error) { return cwd,
 
 // Registration reports that Codex registers nothing.
 func (*Harness) Registration(string, string) (plan.Plan, bool) { return plan.Plan{}, false }
-
-// RenderActivation is not supported.
-func (*Harness) RenderActivation(*catalog.Catalog, harness.ActivationRequest) (plan.Plan, error) {
-	return plan.Plan{}, fmt.Errorf("codex: activating packs is not supported: %w", errors.ErrUnsupported)
-}
 
 // SessionArgs passes the user's arguments on.
 func (*Harness) SessionArgs(_ plan.Plan, req harness.ActivationRequest) ([]string, error) {
