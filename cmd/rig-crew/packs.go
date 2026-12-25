@@ -51,7 +51,7 @@ func parseMixed(f *flag.FlagSet, args []string) ([]string, bool) {
 // failer prints an error of one command and gives the exit code.
 func failer(name string, stderr io.Writer) func(error) int {
 	return func(err error) int {
-		fmt.Fprintf(stderr, "rig-crew %s: %v\n", name, err)
+		fmt.Fprintf(stderr, "rig-crew %s: %s\n", name, errText(err))
 		return 1
 	}
 }
@@ -273,7 +273,7 @@ func runUninstallPacks(ctx context.Context, args []string, stdout, stderr io.Wri
 		return fail(err)
 	}
 	if len(blockers) > 0 {
-		return fail(fmt.Errorf("nothing removed:\n  %s", strings.Join(blockers, "\n  ")))
+		return fail(ownLines("nothing removed:\n  " + strings.Join(blockers, "\n  ")))
 	}
 
 	// Dependents go before what they require, and each registration before its
@@ -362,7 +362,8 @@ func clearHint(a install.ActivationState) string {
 	if a.Level != install.LevelSession {
 		return ""
 	}
-	return "; once that session has ended, run: " + showText(clearCommand(strings.TrimPrefix(a.Owner, "session:")))
+	name := strings.TrimPrefix(a.Owner, "session:")
+	return "; once that session has ended, run: " + showCommand(clearCommand(name), "session name", name)
 }
 
 // activeAt names the level of an activation, with its project or session.
@@ -558,7 +559,7 @@ func runPackList(args []string, stdout, stderr io.Writer, d deps) int {
 			fmt.Fprintf(stdout, "%s  not in the catalog  %s\n", showName(p.Name), at)
 			continue
 		}
-		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", showName(p.Name), p.Kind, p.Source, at)
+		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", p.Name, p.Kind, p.Source, at)
 	}
 	return 0
 }

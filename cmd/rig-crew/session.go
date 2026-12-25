@@ -112,7 +112,7 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	}
 	defer func() {
 		if _, err := install.Remove(context.WithoutCancel(ctx), home, filepath.Join(home, ownState), p.Owner, install.Options{}); err != nil {
-			fmt.Fprintf(stderr, "rig-crew run: could not clear session %s: %v\nonce that session has ended, run: %s\n", name, err, clearCommand(name))
+			fmt.Fprintf(stderr, "rig-crew run: could not clear session %s: %s\nonce that session has ended, run: %s\n", name, errText(err), clearCommand(name))
 		}
 	}()
 
@@ -128,16 +128,20 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 // example, because each run makes its own.
 func printDryRun(w io.Writer, p plan.Plan, argv []string) {
 	for _, f := range p.Files {
-		fmt.Fprintf(w, "would write %s\n", f.Path)
+		fmt.Fprintf(w, "would write %s\n", showText(f.Path))
 	}
 	if p.Workflow != nil {
-		fmt.Fprintf(w, "would write %s\n", p.Workflow.Path)
+		fmt.Fprintf(w, "would write %s\n", showText(p.Workflow.Path))
 	}
 	quoted := make([]string, len(argv))
 	for i, a := range argv {
 		quoted[i] = quoteArg(a)
 	}
-	fmt.Fprintf(w, "would run: %s\n", strings.Join(quoted, " "))
+	culprit := ""
+	if i := slices.IndexFunc(argv, func(a string) bool { return !canShow(a) }); i >= 0 {
+		culprit = argv[i]
+	}
+	fmt.Fprintf(w, "would run: %s\n", showCommand(strings.Join(quoted, " "), "argument", culprit))
 }
 
 // runChild runs cmd to its end and gives the exit code run should have.

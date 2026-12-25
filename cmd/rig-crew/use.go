@@ -42,7 +42,7 @@ func (o outdatedOut) String() string {
 	if o.Reason != "" {
 		return fmt.Sprintf("outdated %s: cannot check: %s", showText(o.Project), showText(o.Reason))
 	}
-	return fmt.Sprintf("outdated %s: refresh with: %s", showText(o.Project), showText(o.Command))
+	return fmt.Sprintf("outdated %s: refresh with: %s", showText(o.Project), showCommand(o.Command, "project path", o.Project))
 }
 
 // activator composes and renders activations of one harness.
@@ -105,7 +105,7 @@ func (a activator) ready(ctx context.Context, d deps, st install.State, profiles
 		if a.h.Name() != "claude" {
 			line += " --harness " + a.h.Name()
 		}
-		return set, fmt.Errorf("packs not installed: %s\nrun: %s", strings.Join(missing, ", "), line)
+		return set, ownLines(fmt.Sprintf("packs not installed: %s\nrun: %s", strings.Join(missing, ", "), line))
 	}
 	if set.MinRig != "" {
 		if err := (&rigcli.Client{Runner: d.Rig}).RequireMin(ctx, set.MinRig); err != nil {
@@ -173,7 +173,7 @@ func (a activator) denyReports(levels []install.ActivationState, set activate.Se
 			p, err := a.c.Pack(n)
 			if err != nil {
 				out = append(out, plan.Report{Code: "less-specific-deny-unknown", Message: fmt.Sprintf(
-					"pack %q, active at %s level, cannot be read, so its denies are not checked: %v", n, where, showText(err.Error()))})
+					"pack %q, active at %s level, cannot be read, so its denies are not checked: %v", n, where, err)})
 				continue
 			}
 			for _, o := range activate.Overlaps([]model.Pack{p}, set.Packs) {
@@ -285,11 +285,11 @@ func projectDir(name, arg, home string, stderr io.Writer) (string, bool) {
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory: %v\n", name, arg, err)
+		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory: %s\n", name, showText(arg), errText(err))
 		return "", false
 	}
 	if sameDir(dir, home) {
-		fmt.Fprintf(stderr, "rig-crew %s: --project %s is your home directory; use --global\n", name, arg)
+		fmt.Fprintf(stderr, "rig-crew %s: --project %s is your home directory; use --global\n", name, showText(arg))
 		return "", false
 	}
 	return recordedAs(dir, home), true
@@ -422,7 +422,7 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	if *cmd.global {
 		// The command's own work is done, so a failure here does not change the exit code.
 		if st, err := install.ReadState(home, ""); err != nil {
-			fmt.Fprintf(stderr, "rig-crew use: cannot check which projects are outdated: %s\n", showText(err.Error()))
+			fmt.Fprintf(stderr, "rig-crew use: cannot check which projects are outdated: %s\n", errText(err))
 		} else {
 			outdated = outdatedProjects(ctx, d, home, st, h.Name(), globalPacks)
 		}

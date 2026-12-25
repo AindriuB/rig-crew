@@ -145,7 +145,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		fmt.Fprintln(stdout, o)
 	}
 	for _, s := range out.Sessions {
-		fmt.Fprintf(stdout, "session %s: profiles %s; %s, run: %s\n", showName(s.Name), showNames(s.Profiles), sessionNote, showText(s.Command))
+		fmt.Fprintf(stdout, "session %s: profiles %s; %s, run: %s\n", showName(s.Name), showNames(s.Profiles), sessionNote, showCommand(s.Command, "session name", s.Name))
 	}
 	return 0
 }

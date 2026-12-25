@@ -33,16 +33,32 @@ func editManifest(t *testing.T, root string, edit func(records map[string]any)) 
 	}
 }
 
-// noForgery fails if a name broke out of its line or is not shown escaped.
+// unforged fails if any line starts with the forged text.
+func unforged(t *testing.T, out string) {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "outdated /p:") || strings.Contains(line, "\x1b") {
+			t.Fatalf("forged: %q", out)
+		}
+	}
+}
+
+// noForgery also fails if a name is printed raw anywhere or not escaped at all.
 func noForgery(t *testing.T, out string, names ...string) {
 	t.Helper()
-	if strings.Contains(out, "\noutdated /p:") || strings.Contains(out, "\x1b") {
-		t.Fatalf("forged: %q", out)
-	}
+	unforged(t, out)
 	for _, n := range names {
-		if !strings.Contains(out, strconv.Quote(n)) {
+		if strings.Contains(out, n) || !strings.Contains(out, strconv.Quote(n)) {
 			t.Fatalf("lacks %s: %q", strconv.Quote(n), out)
 		}
+	}
+}
+
+// noCommand checks that a command which cannot be shown is not offered.
+func noCommand(t *testing.T, out string) {
+	t.Helper()
+	if !strings.Contains(out, "(no command: the ") || strings.Contains(out, "run: rig-crew use") || strings.Contains(out, "with: rig-crew use") {
+		t.Fatalf("command offered: %q", out)
 	}
 }
 
@@ -83,7 +99,8 @@ func TestStatus_QuotesForgedNamesOfHomeRecords(t *testing.T) {
 			"harness": "claude", "level": "session", "profiles": []string{"p" + forged}, "packs": []string{"one"}}}
 	})
 	out, _ := e.ok(t, "status")
-	noForgery(t, out, "bad\noutdated /p", name, "p"+forged, clearCommand(name))
+	noForgery(t, out, "bad\noutdated /p", name, "p"+forged)
+	noCommand(t, out)
 	if !strings.HasSuffix(clearCommand(name), "--session "+quoteArg(name)) {
 		t.Fatalf("command %q", clearCommand(name))
 	}
@@ -93,7 +110,8 @@ func TestStatus_QuotesForgedNamesOfHomeRecords(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("code=%d err=%q", code, errs)
 	}
-	noForgery(t, errs, name, clearCommand(name))
+	noForgery(t, errs, name)
+	noCommand(t, errs)
 }
 
 func TestStatus_QuotesForgedProjectPaths(t *testing.T) {
@@ -113,7 +131,8 @@ func TestStatus_QuotesForgedProjectPaths(t *testing.T) {
 
 	e.ok(t, "use", "two", "--global")
 	out, _ := e.ok(t, "status", "--project", dir)
-	noForgery(t, out, dir, "rig-crew use one --project "+quoteArg(dir))
+	noForgery(t, out, dir)
+	noCommand(t, out)
 
 	// A project that cannot be checked: the reason names a path in it.
 	settings := filepath.Join(dir, ".claude", "settings.local.json")
@@ -121,7 +140,7 @@ func TestStatus_QuotesForgedProjectPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _ = e.ok(t, "status")
-	noForgery(t, out)
+	rawFree(t, out, dir)
 	if !strings.Contains(out, "cannot check: \"") {
 		t.Fatalf("out %q", out)
 	}

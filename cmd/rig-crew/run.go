@@ -198,7 +198,7 @@ func runList(args []string, stdout, stderr io.Writer, d deps) int {
 	}
 	c, err := loadCatalog(d, home, *f.from)
 	if err != nil {
-		fmt.Fprintf(stderr, "rig-crew list: %v\n", err)
+		fmt.Fprintf(stderr, "rig-crew list: %s\n", errText(err))
 		return 1
 	}
 	out := listOut{Roles: []roleOut{}, Harnesses: d.Registry.Names(), Workflows: []string{}}
@@ -296,11 +296,11 @@ func scopeOf(name string, f *cmdFlags, d deps, stderr io.Writer) (plan.Scope, bo
 	}
 	fi, err := os.Stat(abs)
 	if err != nil {
-		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory: %v\n", name, *f.project, err)
+		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory: %s\n", name, showText(*f.project), errText(err))
 		return plan.Scope{}, false
 	}
 	if !fi.IsDir() {
-		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory\n", name, *f.project)
+		fmt.Fprintf(stderr, "rig-crew %s: --project %s is not an existing directory\n", name, showText(*f.project))
 		return plan.Scope{}, false
 	}
 	return plan.Scope{Base: abs, Home: home}, true
@@ -326,7 +326,7 @@ func runRole(ctx context.Context, name string, args []string, stdout, stderr io.
 		return 2
 	}
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "rig-crew %s: %v\n", name, err)
+		fmt.Fprintf(stderr, "rig-crew %s: %s\n", name, errText(err))
 		var se *install.SymlinkError
 		if errors.As(err, &se) && scope.Global {
 			fmt.Fprintln(stderr, "rig-crew: a harness directory in your home is a symlink; try --project <dir> instead")
@@ -393,9 +393,9 @@ func preflight(ctx context.Context, d deps, role model.Pack, wf model.Workflow, 
 		return fail(err)
 	}
 	if !v.Valid {
-		fmt.Fprintf(stderr, "rig-crew: workflow %s is not valid:\n", wf.SourcePath)
+		fmt.Fprintf(stderr, "rig-crew: workflow %s is not valid:\n", showText(wf.SourcePath))
 		for _, p := range v.Problems {
-			fmt.Fprintf(stderr, "  %s: %s\n", p.Path, p.Message)
+			fmt.Fprintf(stderr, "  %s: %s\n", showText(p.Path), showText(p.Message))
 		}
 		return 1
 	}
