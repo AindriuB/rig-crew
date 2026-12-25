@@ -23,12 +23,12 @@ func TestRegistry_UnknownHarness(t *testing.T) {
 	}
 }
 
-func TestCodex_PacksNotSupported(t *testing.T) {
+func TestCodex_SessionNotSupported(t *testing.T) {
 	h := codex.New()
 	if _, ok := h.Registration("dev", ""); ok {
 		t.Error("codex registers something")
 	}
-	if _, err := h.RenderActivation(nil, harness.ActivationRequest{}); !errors.Is(err, errors.ErrUnsupported) {
+	if _, err := h.RenderActivation(nil, harness.ActivationRequest{Level: "session"}); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("RenderActivation: %v", err)
 	}
 }
