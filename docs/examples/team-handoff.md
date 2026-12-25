@@ -23,7 +23,7 @@ rig-crew use product-owner --project /path/to/product --harness codex
 rig-crew use tech-lead --project /path/to/tech --harness codex
 ```
 
-If you set up either worktree with the older `install --role` command, remove
+If you set up either worktree with the older `--role` form of `install`, remove
 that role first, or `use` refuses:
 
 ```sh
