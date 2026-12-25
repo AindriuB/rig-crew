@@ -15,6 +15,7 @@ import (
 	crew "github.com/AindriuB/rig-crew"
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/harness/fake"
+	"github.com/AindriuB/rig-crew/internal/install"
 )
 
 // probe is a fake under Claude's name, so it sees what the real adapter
@@ -100,6 +101,24 @@ func TestPort_FoldersStopAtTheRepositoryRoot(t *testing.T) {
 	}
 }
 
+func TestPort_FoldersFollowAMovedProject(t *testing.T) {
+	e := newEnv(t)
+	e.pack(t, "one", spec{})
+	root := realPath(t, t.TempDir())
+	old, repo := mkdir(t, filepath.Join(root, "old", "p")), mkdir(t, filepath.Join(root, "repo"))
+	mkdir(t, filepath.Join(repo, ".git"))
+	e.ok(t, "use", "one", "--project", old)
+	moved := filepath.Join(repo, "p")
+	if err := os.Rename(old, moved); err != nil {
+		t.Fatal(err)
+	}
+	e.symlink(t, moved, old)
+	req := e.requestOf(t, probe(), e.proj, "use", "one", "--project", moved)
+	if got, want := folderPaths(req), []string{old, repo}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("folders %q, want %q", got, want)
+	}
+}
+
 func TestPort_FoldersWithoutARepository(t *testing.T) {
 	e := newEnv(t)
 	e.pack(t, "one", spec{})
@@ -120,6 +139,10 @@ func TestPort_AboveIsUnfiltered(t *testing.T) {
 	e.ok(t, "use", "near", "--project", near)
 	e.ok(t, "use", "far", "--project", far)
 	e.ok(t, "use", "foreign", "--project", foreign)
+	claims := realPath(t, t.TempDir())
+	e.ok(t, "use", "g", "--project", claims)
+	cp := filepath.Join(claims, ownState, "manifest.json")
+	writeFile(t, cp, strings.ReplaceAll(readFile(t, cp), `"level": "project"`, `"level": "global"`))
 	mp := filepath.Join(foreign, ownState, "manifest.json")
 	writeFile(t, mp, strings.ReplaceAll(readFile(t, mp), `"claude"`, `"codex"`))
 	// A session whose record could not be cleared.
@@ -195,18 +218,70 @@ func TestPort_SessionFolderComesFromTheAdapter(t *testing.T) {
 	if req.Getenv == nil || req.Getenv("K") != "env K" {
 		t.Fatal("no environment")
 	}
+
+	h = probe()
+	h.DirErr = errors.New("bad arguments")
+	code, errs := e.probeRun(h, cwd, "run", "--profile", "one", "--", "x")
+	if code != 1 || !strings.Contains(errs, "bad arguments") || h.LastActivation.Level != "" {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+}
+
+// Production leaves deps.Getenv nil.
+func TestPort_GetenvDefaultsToTheEnvironment(t *testing.T) {
+	e := newEnv(t)
+	e.pack(t, "one", spec{})
+	t.Setenv("RIG_CREW_PORT_TEST", "set")
+	h := probe()
+	d := e.deps(e.proj, strings.NewReader(""))
+	d.Registry = harness.NewRegistry(h)
+	var out, errb bytes.Buffer
+	run(context.Background(), []string{"run", "--profile", "one", "--", "x"}, &out, &errb, d)
+	get := h.LastActivation.Getenv
+	if get == nil || get("RIG_CREW_PORT_TEST") != "set" {
+		t.Fatalf("no environment: %q", errb.String())
+	}
+}
+
+// use --global asks this of each project, to say which are outdated.
+func TestPort_OutdatedCheckGetsTheProjectFolders(t *testing.T) {
+	e := newEnv(t)
+	e.pack(t, "one", spec{})
+	proj := realPath(t, e.proj)
+	e.ok(t, "use", "one", "--project", proj)
+	h := probe()
+	d := e.deps(e.proj, strings.NewReader(""))
+	d.Registry = harness.NewRegistry(h)
+	c, err := loadCatalog(d, e.home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := install.ReadState(e.home, "")
+	if err != nil || len(st.Activations) != 1 {
+		t.Fatalf("state %+v %v", st.Activations, err)
+	}
+	if _, err := wouldChange(context.Background(), d, c, e.home, st, st.Activations[0], nil); !errors.Is(err, h.Err) {
+		t.Fatal(err)
+	}
+	req := h.LastActivation
+	if got := folderPaths(req); !reflect.DeepEqual(got, []string{proj}) || len(req.Above) != 0 {
+		t.Fatalf("folders %q, above %+v", got, req.Above)
+	}
 }
 
 func TestPort_MissingSessionFolderIsRefused(t *testing.T) {
 	e := newEnv(t)
 	writeFile(t, filepath.Join(e.proj, "file"), "")
+	// Neither can be read, so reading either first would report it instead.
+	mkdir(t, filepath.Join(e.home, ownState, "packs", "broken"))
+	writeFile(t, filepath.Join(e.home, ownState, "packs", "broken", "pack.json"), "{")
+	writeFile(t, filepath.Join(e.home, ownState, "manifest.json"), "{")
 	before := snapshot(t, e.home, e.proj)
 	for dir, want := range map[string]string{"gone": "gone", "file": "not a directory"} {
 		h := probe()
 		h.Dir = dir
-		// The profile does not exist: the folder is checked before the catalog.
 		code, errs := e.probeRun(h, e.proj, "run", "--profile", "nobody", "--", os.Args[0])
-		if code != 1 || !strings.Contains(errs, want) || strings.Contains(errs, "nobody") {
+		if code != 1 || !strings.Contains(errs, "session folder") || !strings.Contains(errs, want) {
 			t.Fatalf("%s: code=%d err=%q", dir, code, errs)
 		}
 	}

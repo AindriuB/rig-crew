@@ -35,6 +35,10 @@ func sessionFolder(h harness.Harness, args []string, cwd string) (string, error)
 // foldersFrom lists dir and its parents up to the nearest that holds .git, or
 // dir alone when none does, each as a project there was recorded.
 func foldersFrom(st install.State, dir string) []harness.Folder {
+	// A recorded spelling may now be a link, so walk up from the real path.
+	if real, err := realDir(dir); err == nil {
+		dir = real
+	}
 	paths := []string{dir}
 	for d := dir; ; {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
