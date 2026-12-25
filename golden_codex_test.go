@@ -63,3 +63,51 @@ func TestGolden_CodexProfileActivations(t *testing.T) {
 		}
 	}
 }
+
+// The two shipped planning roles, each as a session with nothing else active.
+func TestGolden_CodexSessions(t *testing.T) {
+	c, err := catalog.Load(Content(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := codex.New()
+	for _, name := range []string{"product-owner", "tech-lead"} {
+		i := slices.IndexFunc(c.Profiles(), func(p model.Profile) bool { return p.Name == name })
+		if i < 0 {
+			t.Fatalf("no profile %s", name)
+		}
+		req := profileRequest(t, c, c.Profiles()[i])
+		home := fstest.MapFS{}
+		var copied []string
+		for _, pack := range req.Packs {
+			p, err := h.RenderPack(c, harness.PackRequest{Pack: pack, Home: goldenHome})
+			if err != nil {
+				t.Fatalf("%s: %v", pack.Name, err)
+			}
+			for _, f := range p.Files {
+				rel := strings.TrimPrefix(filepath.ToSlash(f.Path), goldenHome+"/")
+				home[rel] = &fstest.MapFile{Data: f.Data}
+				if _, skill, ok := strings.Cut(rel, "/skills/"); ok {
+					copied = append(copied, goldenHome+"/.agents/skills/"+skill)
+				}
+			}
+		}
+		// The role is active globally, so its entry skill is switched off.
+		req.Above = []harness.Active{{Level: "global", Packs: []string{name}, Files: copied}}
+		req.Level, req.Scope, req.HomeFS = "session", goldenScope(false), home
+		req.Folders, req.ReplaceInstructions = []harness.Folder{{Path: goldenBase}}, true
+		p, err := h.RenderActivation(c, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, err := h.SessionArgs(p, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := dump(p)
+		for _, a := range args {
+			got += "\n== arg " + strings.ReplaceAll(a, `\\`, "/")
+		}
+		checkGolden(t, got+"\n", "codex", "profile-"+name, "session.txt")
+	}
+}
