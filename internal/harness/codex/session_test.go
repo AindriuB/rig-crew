@@ -337,3 +337,19 @@ func TestCodexSession_ConfigValueNotRepeated(t *testing.T) {
 		t.Errorf("%q %v", dir, err)
 	}
 }
+
+// denied is a folder in which nothing can be read.
+type denied struct{}
+
+func (denied) Open(name string) (fs.File, error) {
+	return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
+}
+
+func TestCodexSession_UnreadableCopy(t *testing.T) {
+	req := session(t, []model.Pack{capA}, capability("a", "s"))
+	req.Folders[0].FS = denied{}
+	req.Above = []harness.Active{copies("project", proj, "s")}
+	if stale, err := codex.New().StaleCopies(req); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("stale %v, err %v", stale, err)
+	}
+}

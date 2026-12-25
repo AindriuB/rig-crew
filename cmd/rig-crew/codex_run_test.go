@@ -500,6 +500,30 @@ func TestCodexRun_FreshnessCases(t *testing.T) {
 			c.adapter = noStale{codex.New()}
 			c.refuses(t, "one", nil, "cannot check")
 		}},
+		{"25 a missing skill counts from the nearest activation", func(t *testing.T) {
+			c := levels(t, "one", "one")
+			c.rewriteSkills(t, "one", "discover", "requirements")
+			c.follow(t, c.refuses(t, "one", []string{use("one", c.repo)}, "out of date"))
+			c.started(t, c.repo, "one")
+		}},
+		{"26 a missing skill skips an activation without its pack", func(t *testing.T) {
+			c := withCaps(t)
+			c.addPack(t, "other", map[string]any{"skills": []string{"decision-record"}})
+			c.activate(t, "one", g)
+			c.activate(t, "other", c.repo)
+			c.rewriteSkills(t, "one", "discover", "requirements")
+			c.follow(t, c.refuses(t, "one", []string{use("one", g)}, "out of date"))
+			c.started(t, c.repo, "one")
+		}},
+		{"27 the recorded profile keeps a file that should be gone", func(t *testing.T) {
+			c := withCaps(t)
+			c.install(t, poolOverlay(t, "discover/SKILL.md", "discover/refs/more.md"), "one", "two")
+			c.activate(t, "one", g)
+			c.activate(t, "two", c.repo)
+			c.install(t, discover, "one")
+			c.follow(t, c.refuses(t, "one", []string{use("one", c.repo)}, "out of date", "replaces profiles two"))
+			c.started(t, c.repo, "one")
+		}},
 	} {
 		t.Run(tc.name, tc.run)
 	}
