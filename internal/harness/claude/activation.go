@@ -217,9 +217,20 @@ func pathsRules(req harness.ActivationRequest) ([]plan.File, error) {
 }
 
 // SessionArgs passes the session file with --settings; other plans add nothing.
-func (*Harness) SessionArgs(p plan.Plan) []string {
+// Claude keeps only the last --settings, so a session refuses one in args.
+func (*Harness) SessionArgs(p plan.Plan, args []string) ([]string, error) {
 	if p.Activation == nil || p.Activation.Level != levelSession || len(p.Files) != 1 {
-		return nil
+		return nil, nil
 	}
-	return []string{"--settings", p.Files[0].Path}
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--settings" || strings.HasPrefix(a, "--settings=") {
+			// The value is left out: inline JSON can hold a secret.
+			return nil, errors.New("Claude keeps only the last --settings, so the profile's denies, packs and environment would be dropped; " +
+				"put your settings in .claude/settings.local.json or ~/.claude/settings.json, which Claude combines with the session's")
+		}
+	}
+	return []string{"--settings", p.Files[0].Path}, nil
 }

@@ -345,8 +345,8 @@ func TestRenderActivation_Levels(t *testing.T) {
 		if p.Workflow == nil {
 			t.Error("no workflow")
 		}
-		if got := claude.New().SessionArgs(p); !reflect.DeepEqual(got, []string{"--settings", file1}) {
-			t.Errorf("args %q", got)
+		if got, err := claude.New().SessionArgs(p, nil); err != nil || !reflect.DeepEqual(got, []string{"--settings", file1}) {
+			t.Errorf("args %q err %v", got, err)
 		}
 	})
 }
@@ -405,8 +405,56 @@ func TestSessionArgs_NotASessionPlan(t *testing.T) {
 	if len(p.Files) != 1 {
 		t.Fatalf("files %v", paths(p))
 	}
-	if got := claude.New().SessionArgs(p); got != nil {
-		t.Errorf("args %q", got)
+	if got, err := claude.New().SessionArgs(p, nil); err != nil || got != nil {
+		t.Errorf("args %q err %v", got, err)
+	}
+}
+
+func TestSessionArgs_RefusesASecondSettings(t *testing.T) {
+	c := pathsFixture(t)
+	session := activate(t, c, activation(t, c, "session"))
+	global := activate(t, c, activation(t, c, "global"))
+	const secret = "sk-secret-value"
+	for _, tc := range []struct {
+		name    string
+		p       plan.Plan
+		args    []string
+		refused bool
+	}{
+		{"separate", session, []string{"--settings", secret}, true},
+		{"joined", session, []string{"--settings=" + secret}, true},
+		{"not first", session, []string{"-p", "hi", "--settings", secret}, true},
+		{"before --", session, []string{"--settings=" + secret, "--", "x"}, true},
+		{"no args", session, nil, false},
+		{"after --", session, []string{"--", "--settings", secret}, false},
+		{"joined after --", session, []string{"-p", "--", "--settings=" + secret}, false},
+		{"setting sources", session, []string{"--setting-sources", "user"}, false},
+		{"not a session plan", global, []string{"--settings", secret}, false},
+	} {
+		got, err := claude.New().SessionArgs(tc.p, tc.args)
+		if !tc.refused {
+			var want []string
+			if tc.p.Activation == session.Activation {
+				want = []string{"--settings", session.Files[0].Path}
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: args %q err %v", tc.name, got, err)
+			}
+			continue
+		}
+		if err == nil || got != nil {
+			t.Errorf("%s: args %q err %v", tc.name, got, err)
+			continue
+		}
+		msg := err.Error()
+		for _, w := range []string{"only the last --settings", "denies, packs and environment", ".claude/settings.local.json", "~/.claude/settings.json", "combines"} {
+			if !strings.Contains(msg, w) {
+				t.Errorf("%s: error %q lacks %q", tc.name, msg, w)
+			}
+		}
+		if strings.Contains(msg, secret) {
+			t.Errorf("%s: error holds the value: %q", tc.name, msg)
+		}
 	}
 }
 

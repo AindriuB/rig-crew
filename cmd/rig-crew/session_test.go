@@ -358,3 +358,23 @@ func TestRun_DryRunStartsNothing(t *testing.T) {
 	e.refused(t, 1, []string{e.workflowFile()}, "run", "--profile", "boss", "--dry-run", "--", os.Args[0])
 	e.refused(t, 1, []string{`"nobody"`}, "run", "--profile", "nobody", "--dry-run", "--", os.Args[0])
 }
+
+func TestRun_RefusesASecondSettings(t *testing.T) {
+	e := newEnv(t)
+	e.rolePack(t)
+	dir := fakeHarness(t, "exit:0")
+	const secret = "sk-secret-value"
+	for _, settings := range [][]string{{"--settings", secret}, {"--settings=" + secret}} {
+		for _, flags := range [][]string{nil, {"--dry-run"}} {
+			args := append([]string{"run", "--profile", "boss"}, flags...)
+			args = append(append(args, "--", os.Args[0]), settings...)
+			errs := e.refused(t, 1, []string{"only the last --settings"}, args...)
+			if strings.Contains(errs, secret) {
+				t.Fatalf("%v: stderr holds the value: %q", args, errs)
+			}
+		}
+	}
+	if len(children(t, dir)) != 0 {
+		t.Fatal("the command ran")
+	}
+}
