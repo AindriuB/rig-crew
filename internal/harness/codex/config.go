@@ -114,10 +114,12 @@ func (c *configCheck) userFiles(req harness.ActivationRequest) {
 
 // file searches one file, named full in the reports, and only once.
 func (c *configCheck) file(fsys fs.FS, name, full string, user bool) {
-	if c.seen[filepath.Clean(full)] {
+	// The home folder can be reached by two spellings.
+	key := filepath.Join(resolved(filepath.Dir(full)), filepath.Base(full))
+	if c.seen[key] {
 		return
 	}
-	c.seen[filepath.Clean(full)] = true
+	c.seen[key] = true
 	data, why := readConfig(fsys, name)
 	if why != "" {
 		c.notChecked(shown(full), why)

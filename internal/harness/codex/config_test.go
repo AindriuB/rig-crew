@@ -219,6 +219,11 @@ func TestCodexConfig_DisabledSkills(t *testing.T) {
 	wantReports(t, reported(t, req))
 	inHome(req, userToml, entry("path = '"+skillAt(proj, "s")+"'\nenabled = false"))
 	wantReports(t, reported(t, req), skillWords(userPath, "s"))
+	// In whichever order the activations are recorded.
+	slices.Reverse(req.Above)
+	wantReports(t, reported(t, req), skillWords(userPath, "s"))
+	inHome(req, userToml, entry("path = '"+path+"'\nenabled = false"))
+	wantReports(t, reported(t, req))
 
 	// The entry skill is not one the session shows.
 	role := session(t, []model.Pack{po}, rolePack())
@@ -248,6 +253,15 @@ func TestCodexConfig_DisabledSkillThroughALink(t *testing.T) {
 		req.Above = []harness.Active{copies("global", spelled[0], "s")}
 		inHome(req, userToml, "[[skills.config]]\npath = '"+skillAt(spelled[1], "s")+"'\nenabled = false\n")
 		wantReports(t, reported(t, req), skillWords(filepath.Join(spelled[0], ".codex", "config.toml"), "s"))
+
+		// A walk that reaches the home folder by the other spelling reads the
+		// file once.
+		if err := os.MkdirAll(filepath.Join(real, ".codex"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		inHome(req, userToml, "shell_environment_policy.include_only = [\"PATH\"]")
+		req.Folders = []harness.Folder{{Path: spelled[1], FS: req.HomeFS}}
+		wantReports(t, reported(t, req), filterWords(filepath.Join(spelled[0], ".codex", "config.toml"), "shell_environment_policy.include_only"))
 	}
 }
 
@@ -502,7 +516,7 @@ func TestCodexConfig_NothingToSay(t *testing.T) {
 	for _, text := range []string{
 		"", "model = \"o3\"\n[shell_environment_policy]\ninherit = \"core\"\nset = { A = \"b\" }\n[skills]\n[history]\n",
 		"[shell_environment_policy.filters]\n", "= = =\n[\n", "\"", "'''",
-		"shell_environment_policy.include_only x [\"PATH\"]",
+		"shell_environment_policy.include_only x [\"PATH\"]", "shell_environment_policy.include_only.= = []",
 	} {
 		inHome(req, userToml, text)
 		inFolder(req, 0, text)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -178,7 +179,11 @@ func TestCodexRun_ConfigNeverStopsIt(t *testing.T) {
 	starts("CODEX_HOME elsewhere", notChecked+filepath.Join(elsewhere, "config.toml")+": CODEX_HOME")
 	t.Setenv("CODEX_HOME", "")
 
-	// Last, because not every system can make a link.
+	// Last, because not every system can make a link, and Windows reports a
+	// link to itself in its own way.
+	if runtime.GOOS == "windows" {
+		return
+	}
 	if err := os.Remove(project); err != nil {
 		t.Fatal(err)
 	}
