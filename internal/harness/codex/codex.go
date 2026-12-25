@@ -26,8 +26,11 @@ func (*Harness) Traits() harness.Traits {
 // ActivationOwner names the harness, to stay apart from Claude's record.
 func (*Harness) ActivationOwner(level string) string { return "activation:" + level + ":codex" }
 
-// SessionDir is cwd: the arguments are not read yet.
-func (*Harness) SessionDir(_ []string, cwd string) (string, error) { return cwd, nil }
+// SessionDir is the folder the user's arguments choose, or cwd.
+func (*Harness) SessionDir(args []string, cwd string) (string, error) {
+	dir, _, _, _, err := readArgs(args, cwd)
+	return dir, err
+}
 
 // Registration reports that Codex registers nothing.
 func (*Harness) Registration(string, string) (plan.Plan, bool) { return plan.Plan{}, false }
