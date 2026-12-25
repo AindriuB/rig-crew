@@ -466,7 +466,8 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 
 	var res install.Result
 	var reports []plan.Report
-	var globalPacks, hints []string
+	var globalPacks, hints, rest []string
+	var advice string
 	recorded := "activation recorded, no files changed"
 	if *cmd.off {
 		recorded = "activation removed, no files changed"
@@ -478,7 +479,32 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if *cmd.session != "" {
 			owner, recorded = "session:"+*cmd.session, "session "+showName(*cmd.session)+" cleared"
 		}
+		// What no record lists is left, and listed. A dry run removes nothing, so
+		// it looks while the record is there.
+		look := func() {
+			if _, ok := h.(unrecordedFinder); !ok || *cmd.session != "" {
+				return
+			}
+			st, err := install.ReadState(home, project)
+			if err != nil {
+				fmt.Fprintf(stderr, "rig-crew use: cannot check for copies that no record lists: %s\n", errText(err))
+				return
+			}
+			base := project
+			if level == install.LevelGlobal {
+				base = home
+			}
+			var found []plan.Report
+			rest, advice, found = unrecordedAt(st, h, base)
+			printReports(stderr, found)
+		}
+		if *cmd.dryRun {
+			look()
+		}
 		res, err = install.Remove(ctx, home, sd, owner, install.Options{DryRun: *cmd.dryRun})
+		if !*cmd.dryRun && (err == nil || errors.Is(err, install.ErrNotInstalled)) {
+			look()
+		}
 		if err != nil && !errors.Is(err, install.ErrNotInstalled) {
 			return fail(err)
 		}
@@ -523,6 +549,15 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if err != nil {
 			return fail(err)
 		}
+		base := project
+		if project == "" {
+			base = home
+		}
+		found, err := useBlocked(st, h, level, base, home)
+		printReports(stderr, found)
+		if err != nil {
+			return fail(err)
+		}
 		if res, err = install.Apply(ctx, p, install.Options{DryRun: *cmd.dryRun}); err != nil {
 			return fail(err)
 		}
@@ -542,11 +577,17 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	for _, hint := range hints {
 		fmt.Fprintln(stderr, hint)
 	}
-	if *cmd.json {
-		for _, r := range reports {
-			fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
+	// The command's own output follows, and then the exit code is 1.
+	left := func(code int) int {
+		if len(rest) == 0 {
+			return code
 		}
-		return printJSON(stdout, useOut{outputOf(res, plan.Plan{Reports: reports}), refresh})
+		fmt.Fprintln(stderr, "rig-crew use: copies that no rig-crew record lists are still there:"+copyLines(rest, advice))
+		return 1
+	}
+	if *cmd.json {
+		printReports(stderr, reports)
+		return left(printJSON(stdout, useOut{outputOf(res, plan.Plan{Reports: reports}), refresh}))
 	}
 	code := printResult(stdout, stderr, false, res, plan.Plan{Reports: reports})
 	if line := recordOnly(res, recorded); line != "" && !*cmd.dryRun {
@@ -555,5 +596,5 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	for _, o := range refresh {
 		fmt.Fprintln(stderr, o)
 	}
-	return code
+	return left(code)
 }

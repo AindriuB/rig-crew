@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/plan"
@@ -68,6 +70,10 @@ func (*Harness) SessionArgs(p plan.Plan, req harness.ActivationRequest) ([]strin
 	add("shell_environment_policy.set", "{RIG_ACTOR="+tomlString(req.Actor)+",RIG_WORKFLOW="+tomlString(wf)+"}")
 	if off := switchedOff(req, skills, entries); len(off) > 0 {
 		for i, path := range off {
+			// A path that cannot be written would leave its skill on.
+			if !utf8.ValidString(path) {
+				return nil, fmt.Errorf("codex: cannot switch off %s: its path is not valid UTF-8", shown(path))
+			}
 			off[i] = "{path=" + tomlString(path) + ",enabled=false}"
 		}
 		add("skills.config", "["+strings.Join(off, ",")+"]")
@@ -99,15 +105,56 @@ func actorCheck(actor, workflow string) string {
 		"\nIf either is missing or differs, stop and tell the user."
 }
 
-// switchedOff lists the skill files, of those the records place where Codex
-// looks from the session's folder, that the session does not show: skills of
-// other packs, entry skills, and all but the nearest copy of the rest.
+// switchedOff lists the skill files the session does not show: of those the
+// records place where Codex looks from its folder, the skills of other packs,
+// entry skills and all but the nearest copy of the rest; and those of every
+// marked copy there, save the copies the session uses.
 func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool) []string {
 	copies, nearest := recordedCopies(req)
-	off := map[string]bool{}
+	ranks := folderRanks(req)
+	var used []os.FileInfo // the folders of the copies the session uses
 	for _, c := range copies {
-		if !skills[c.name] || entries[c.name] || c.rank > nearest[c.name] {
-			off[c.path] = true
+		if skills[c.name] && !entries[c.name] && c.rank == nearest[c.name] {
+			if info, err := os.Stat(filepath.Dir(c.path)); err == nil {
+				used = append(used, info)
+			}
+		}
+	}
+	inUse := func(dir string) bool {
+		info, err := os.Stat(dir)
+		return err == nil && sameAs(used, info)
+	}
+
+	off := map[string]bool{}
+	for _, a := range req.Above {
+		for _, f := range a.Files {
+			base, name, file, ok := recordedPath(f)
+			if !ok || path.Base(file) != skillFile {
+				continue
+			}
+			rank, searched := ranks[filepath.Clean(filepath.FromSlash(base))]
+			near, has := nearest[name]
+			if !searched || skills[name] && !entries[name] && (!has || rank <= near) {
+				continue
+			}
+			dir := copyDir(base, name)
+			// A link leads out of the copy, to what may be the user's.
+			if _, linked := within(dir, file); !linked && !inUse(dir) {
+				off[f] = true
+			}
+		}
+	}
+
+	folders := append(slices.Clone(req.Folders), harness.Folder{Path: req.Scope.Home, FS: req.HomeFS})
+	for _, at := range folders {
+		marked, _ := scan(at) // run reports what could not be checked
+		for _, c := range marked {
+			if sameAs(used, c.info) {
+				continue
+			}
+			for _, f := range c.files {
+				off[f] = true
+			}
 		}
 	}
 	return slices.Sorted(maps.Keys(off))
@@ -137,14 +184,11 @@ func recordedCopies(req harness.ActivationRequest) ([]skillCopy, map[string]int)
 	nearest := map[string]int{}
 	for _, a := range req.Above {
 		for _, f := range a.Files {
-			const dir = "/.agents/skills/"
-			slashed := filepath.ToSlash(f)
-			i := strings.LastIndex(slashed, dir)
-			if i < 0 {
+			base, name, file, ok := recordedPath(f)
+			if !ok {
 				continue
 			}
-			name, file, _ := strings.Cut(slashed[i+len(dir):], "/")
-			rank, searched := ranks[filepath.Clean(filepath.FromSlash(slashed[:i]))]
+			rank, searched := ranks[filepath.Clean(filepath.FromSlash(base))]
 			if file != skillFile || !searched {
 				continue
 			}
@@ -203,11 +247,17 @@ func (*Harness) StaleCopies(req harness.ActivationRequest) ([]plan.File, error) 
 		// differs reports that the file of this copy is not data; a missing one
 		// differs from any data, and matches nil.
 		differs := func(file string, data []byte) (bool, error) {
-			got, err := fs.ReadFile(fsys, path.Join(".agents", "skills", name, file))
+			at := path.Join(".agents", "skills", name, file)
+			// Stat first: a pipe or an endless file is not read.
+			info, err := fs.Stat(fsys, at)
 			if errors.Is(err, fs.ErrNotExist) {
 				return data != nil, nil
 			}
-			return data == nil || !bytes.Equal(got, data), err
+			if err != nil || data == nil || !info.Mode().IsRegular() || info.Size() != int64(len(data)) {
+				return true, err
+			}
+			got, err := fs.ReadFile(fsys, at)
+			return !bytes.Equal(got, data), err
 		}
 		files := maps.Clone(want)
 		for _, a := range req.Above {

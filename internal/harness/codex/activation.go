@@ -107,7 +107,10 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 		}
 		dir := filepath.Join(p.Root, "skills", name)
 		p.OwnDirs = append(p.OwnDirs, dir)
-		for _, f := range slices.Sorted(maps.Keys(files)) {
+		// The mark goes first, so that a use that is killed leaves no unmarked SKILL.md.
+		order := slices.Sorted(maps.Keys(files))
+		order = append([]string{markFile}, slices.DeleteFunc(order, func(f string) bool { return f == markFile })...)
+		for _, f := range order {
 			p.Files = append(p.Files, plan.File{Path: filepath.Join(dir, filepath.FromSlash(f)), Data: files[f]})
 		}
 	}
@@ -147,7 +150,8 @@ func readInstalled(home fs.FS, pack string) (installedPack, error) {
 	return in, nil
 }
 
-// readSkill reads the files installed.json lists for one skill.
+// readSkill reads the files installed.json lists for one skill, and adds the mark
+// of its copy.
 func readSkill(home fs.FS, pack string, s installedSkill) (map[string][]byte, error) {
 	if !fs.ValidPath(s.Name) || s.Name == "." || strings.Contains(s.Name, "/") {
 		return nil, fmt.Errorf("codex: pack %q: %s lists the skill %q, which is not a folder name", pack, installedFile, s.Name)
@@ -163,6 +167,7 @@ func readSkill(home fs.FS, pack string, s installedSkill) (map[string][]byte, er
 		}
 		files[f] = data
 	}
+	files[markFile] = markData(s.Name, files)
 	return files, nil
 }
 

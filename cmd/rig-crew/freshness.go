@@ -70,8 +70,18 @@ func checkFresh(ctx context.Context, d deps, c *catalog.Catalog, home string, st
 			where = " --project " + quoteArg(dir)
 		}
 		command := "rig-crew use " + strings.Join(req.Profiles, ",") + where + harnessFlag(h.Name())
-		return ownLines(fmt.Sprintf("packs not active in the session's folder or globally: %s\nto activate them, run: %s",
-			strings.Join(missing, ", "), showCommand(command, "project path", dir)))
+		text := fmt.Sprintf("packs not active in the session's folder or globally: %s\nto activate them, run: %s",
+			strings.Join(missing, ", "), showCommand(command, "project path", dir))
+		level, base := install.LevelProject, dir
+		if sameDir(dir, home) {
+			level, base = install.LevelGlobal, home
+		}
+		if !unusableRecord(st, h.Name(), level, base, home) {
+			if copies, advice, _ := unrecordedAt(st, h, base); len(copies) > 0 {
+				text += "\nthat command is refused until these copies, which no rig-crew record lists, are gone:" + copyLines(copies, advice)
+			}
+		}
+		return ownLines(text)
 	}
 
 	copier, ok := h.(staleCopier)
@@ -156,6 +166,13 @@ func dryUse(ctx context.Context, d deps, c *catalog.Catalog, home string, st ins
 	p, err := h.RenderActivation(c, req)
 	if err != nil {
 		return plan.Plan{}, err
+	}
+	base := project
+	if project == "" {
+		base = home
+	}
+	if _, err := useBlocked(st, h, a.Level, base, home); err != nil {
+		return p, err
 	}
 	_, err = install.Apply(ctx, p, install.Options{DryRun: true})
 	return p, err

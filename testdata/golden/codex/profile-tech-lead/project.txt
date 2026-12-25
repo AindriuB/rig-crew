@@ -3,6 +3,9 @@ role:
 scope: project
 root: /work/proj/.agents
 
+== file /work/proj/.agents/skills/decision-record/.rig-crew-copy
+{"skill":"decision-record","files":["SKILL.md"]}
+
 == file /work/proj/.agents/skills/decision-record/.gitignore
 *
 
@@ -41,6 +44,9 @@ Record one decision, once, where the team keeps them.
 Every `rig` write passes `--actor tech-lead`. Do not move the task to another
 state.
 
+== file /work/proj/.agents/skills/rig-crew-tech-lead/.rig-crew-copy
+{"skill":"rig-crew-tech-lead","files":["SKILL.md"]}
+
 == file /work/proj/.agents/skills/rig-crew-tech-lead/.gitignore
 *
 
@@ -63,6 +69,9 @@ Use this role only for planning. Before Rig commands in each shell invocation, s
 == file /work/proj/.agents/skills/rig-crew-tech-lead/agents/openai.yaml
 policy:
   allow_implicit_invocation: false
+
+== file /work/proj/.agents/skills/tech-shape/.rig-crew-copy
+{"skill":"tech-shape","files":["SKILL.md"]}
 
 == file /work/proj/.agents/skills/tech-shape/.gitignore
 *

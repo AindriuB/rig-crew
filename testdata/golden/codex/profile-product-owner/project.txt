@@ -3,6 +3,9 @@ role:
 scope: project
 root: /work/proj/.agents
 
+== file /work/proj/.agents/skills/discover/.rig-crew-copy
+{"skill":"discover","files":["SKILL.md"]}
+
 == file /work/proj/.agents/skills/discover/.gitignore
 *
 
@@ -47,6 +50,9 @@ Fill `problem`, `source` and `audience` on one item.
 This skill sets only `problem`, `source` and `audience`. It does not change
 the item's state.
 
+== file /work/proj/.agents/skills/requirements/.rig-crew-copy
+{"skill":"requirements","files":["SKILL.md"]}
+
 == file /work/proj/.agents/skills/requirements/.gitignore
 *
 
@@ -85,6 +91,9 @@ Fill `scope`, `non-goals` and `acceptance` on one item.
 
 This skill sets only `scope`, `non-goals` and `acceptance`. It does not change
 the item's state.
+
+== file /work/proj/.agents/skills/rig-crew-product-owner/.rig-crew-copy
+{"skill":"rig-crew-product-owner","files":["SKILL.md"]}
 
 == file /work/proj/.agents/skills/rig-crew-product-owner/.gitignore
 *

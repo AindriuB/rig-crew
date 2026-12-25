@@ -108,6 +108,9 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 			return fail(err)
 		}
 	}
+	if err := reportUnrecorded(stderr, h, st, req); err != nil {
+		return fail(err)
+	}
 	for _, r := range append(p.Reports, a.denyReports(above, set)...) {
 		fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
 	}
