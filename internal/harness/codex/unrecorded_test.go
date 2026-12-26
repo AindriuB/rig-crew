@@ -401,6 +401,10 @@ func skillFolder(t *testing.T, repo, name, mark string, linked bool) {
 	dir := inSkills(repo, name)
 	if linked {
 		dir = filepath.Join(realTemp(t), name)
+		// Windows links to a file where the target does not exist yet.
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		link(t, dir, inSkills(repo, name))
 	}
 	put(t, filepath.Join(dir, "SKILL.md"), "s")
@@ -746,6 +750,9 @@ func TestCodexUnrecorded_CopyInsideACopy(t *testing.T) {
 			used := inSkills(repo, "s")
 			if tc.linked {
 				used = filepath.Join(realTemp(t), "s")
+				if err := os.MkdirAll(used, 0o755); err != nil {
+					t.Fatal(err)
+				}
 				link(t, used, inSkills(repo, "s"))
 			}
 			put(t, filepath.Join(used, "SKILL.md"), "s")
