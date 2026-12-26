@@ -460,13 +460,37 @@ func runPackAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		Root:  filepath.Join(state, "packs", pack.Name),
 	}
 	for _, file := range files {
-		p.Files = append(p.Files, plan.File{Path: filepath.Join(p.Root, filepath.FromSlash(file.Path)), Data: file.Data})
+		p.Files = append(p.Files, plan.File{Path: filepath.Join(p.Root, filepath.FromSlash(file.Path)), Data: file.Data, Executable: file.Executable})
+	}
+	left, err := catalog.LeftOut(root.FS())
+	if err != nil {
+		return fail(fmt.Errorf("pack folder %s: %w", dir, err))
 	}
 	res, err := install.Apply(ctx, p, install.Options{DryRun: *f.dryRun})
 	if err != nil {
 		return fail(err)
 	}
-	return printResult(stdout, stderr, *f.json, res, plan.Plan{})
+	return printResult(stdout, stderr, *f.json, res, plan.Plan{Reports: leftOutReports(pack.Name, left)})
+}
+
+// leftOutReports says which files of a pack are not copied, naming at most 20.
+func leftOutReports(pack string, left []string) []plan.Report {
+	if len(left) == 0 {
+		return nil
+	}
+	const most = 20
+	var names []string
+	for _, n := range left[:min(len(left), most)] {
+		names = append(names, showText(n))
+	}
+	list := strings.Join(names, ", ")
+	if len(left) > most {
+		list += fmt.Sprintf(" and %d more", len(left)-most)
+	}
+	return []plan.Report{{
+		Code:    "files-left-out",
+		Message: fmt.Sprintf("pack %q: left out %d whose names start with . or _: %s; rename any that the pack needs", pack, len(left), list),
+	}}
 }
 
 // refuseLinks fails on anything in the pack folder that is not a regular file or a folder.

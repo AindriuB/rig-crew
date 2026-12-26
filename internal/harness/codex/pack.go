@@ -124,6 +124,7 @@ func (h *Harness) RenderPack(c *catalog.Catalog, req harness.PackRequest) (plan.
 		for _, f := range skills[name] {
 			s.Files = append(s.Files, f.Path)
 			add("skills/"+name+"/"+f.Path, f.Data)
+			p.Files[len(p.Files)-1].Executable = f.Executable
 		}
 		in.Skills = append(in.Skills, s)
 		// The pack name is left out, so a skill two packs share is reported once.

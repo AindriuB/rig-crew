@@ -57,7 +57,8 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 	}
 
 	skills := map[string]map[string][]byte{}
-	from := map[string]string{} // the pack that first brought each skill
+	from := map[string]string{}     // the pack that first brought each skill
+	executable := map[string]bool{} // by "skill/file"; the bit of any pack counts
 	var steeringReports []plan.Report
 	for _, pk := range req.Packs {
 		p.Activation.Packs = append(p.Activation.Packs, pk.Name)
@@ -73,6 +74,15 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 			files, err := readSkill(req.HomeFS, pk.Name, s)
 			if err != nil {
 				return plan.Plan{}, err
+			}
+			for _, f := range s.Files {
+				info, err := fs.Stat(req.HomeFS, path.Join(stateDir, "codex", pk.Name, "skills", s.Name, f))
+				if err != nil {
+					return plan.Plan{}, err
+				}
+				if info.Mode()&0o100 != 0 {
+					executable[s.Name+"/"+f] = true
+				}
 			}
 			if s.Name == in.Entry && req.Workflow.Name != "" {
 				files[skillFile] = markWorkflow(files[skillFile], req.Workflow.Name)
@@ -111,7 +121,7 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 		order := slices.Sorted(maps.Keys(files))
 		order = append([]string{markFile}, slices.DeleteFunc(order, func(f string) bool { return f == markFile })...)
 		for _, f := range order {
-			p.Files = append(p.Files, plan.File{Path: filepath.Join(dir, filepath.FromSlash(f)), Data: files[f]})
+			p.Files = append(p.Files, plan.File{Path: filepath.Join(dir, filepath.FromSlash(f)), Data: files[f], Executable: executable[name+"/"+f]})
 		}
 	}
 

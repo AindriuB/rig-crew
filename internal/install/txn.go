@@ -8,15 +8,20 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 )
 
+// execBits reports that files here have an execute bit; a test turns it off.
+var execBits = runtime.GOOS != "windows"
+
 type fstate struct {
 	exists bool
 	data   []byte
-	dir    bool // folder targets only: a real folder, and ours by the record
+	dir    bool        // folder targets only: a real folder, and ours by the record
+	mode   fs.FileMode // files only; a change of it alone is not a change while installing
 }
 
 type snapshot map[string]fstate
@@ -34,6 +39,7 @@ type op struct {
 	path   string
 	data   []byte
 	remove bool
+	exec   bool // add the execute bit
 }
 
 // checkLinks refuses a symlink or junction at any component from base
@@ -132,7 +138,11 @@ func readSnap(ts []target) (snapshot, error) {
 		case err != nil:
 			return nil, fmt.Errorf("reading %s: %w", t.path, err)
 		default:
-			s[t.path] = fstate{exists: true, data: b}
+			fi, err := os.Stat(t.path)
+			if err != nil {
+				return nil, fmt.Errorf("reading %s: %w", t.path, err)
+			}
+			s[t.path] = fstate{exists: true, data: b, mode: fi.Mode().Perm()}
 		}
 	}
 	return s, nil
@@ -229,7 +239,14 @@ func (t *txn) apply(o op) error {
 	if err := t.mkdirAll(filepath.Dir(o.path)); err != nil {
 		return err
 	}
-	if err := writeAtomic(o.path, o.data, u.mode); err != nil {
+	mode := u.mode
+	switch {
+	case o.exec && !u.existed:
+		mode = 0o755
+	case o.exec: // whoever may read the file may now run it
+		mode |= 0o100 | (mode&0o444)>>2
+	}
+	if err := writeAtomic(o.path, o.data, mode); err != nil {
 		return fmt.Errorf("writing %s: %w", o.path, err)
 	}
 	return nil

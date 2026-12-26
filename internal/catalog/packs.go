@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/AindriuB/rig-crew/internal/model"
@@ -604,11 +605,29 @@ func (c *Catalog) ValidatePackDir(fsys fs.FS, folder string) (model.Pack, []mode
 	if err != nil {
 		return model.Pack{}, nil, fmt.Errorf("%s: %w", folder, err)
 	}
-	var out []model.File
-	for _, p := range sortedKeys(files) {
-		out = append(out, model.File{Path: p, Data: files[p]})
-	}
-	return pe.pack, out, nil
+	return pe.pack, files, nil
+}
+
+// LeftOut names what readTree drops from a pack folder, as sorted slash paths, a
+// folder once with a trailing "/". The repository's own .git is not named.
+func LeftOut(fsys fs.FS) ([]string, error) {
+	var out []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == "." || !skipName(d.Name()) {
+			return err
+		}
+		var skip error
+		name := p
+		if d.IsDir() {
+			name, skip = p+"/", fs.SkipDir
+		}
+		if d.Name() != ".git" {
+			out = append(out, name)
+		}
+		return skip
+	})
+	slices.Sort(out)
+	return out, err
 }
 
 // Packs returns every pack sorted by name.

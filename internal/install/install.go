@@ -784,12 +784,16 @@ func computeApply(p plan.Plan, root, mpath string, mv *takeover, snap snapshot) 
 		cur := c.get(f.Path)
 		ownHash, own := old.Files[rel]
 		others := owners(man, role, rel)
+		// The bit is only ever added; the record holds the content alone.
+		addBit := f.Executable && execBits && (!cur.exists || cur.mode&0o100 == 0)
 		var kind string
 		switch {
 		case !cur.exists:
 			kind = KindCreate
 		case own && hashHex(cur.data) != ownHash:
 			c.conflict(f.Path, "modified since rig-crew wrote it")
+		case bytesEq(cur.data, f.Data) && own && addBit:
+			kind = KindUpdate
 		case bytesEq(cur.data, f.Data) && own:
 			kind = KindUnchanged
 		case bytesEq(cur.data, f.Data):
@@ -806,8 +810,8 @@ func computeApply(p plan.Plan, root, mpath string, mv *takeover, snap snapshot) 
 		}
 		nr.Files[rel] = hashHex(f.Data)
 		c.act(f.Path, kind)
-		if kind == KindCreate || kind == KindUpdate {
-			out.ops = append(out.ops, op{path: f.Path, data: f.Data})
+		if kind == KindCreate || kind == KindUpdate || (kind == KindAdopt && addBit) {
+			out.ops = append(out.ops, op{path: f.Path, data: f.Data, exec: addBit})
 		}
 	}
 	first := len(out.ops)

@@ -66,7 +66,7 @@ func (h *Harness) Render(c *catalog.Catalog, req harness.Request) (plan.Plan, er
 			return p, err
 		}
 		for _, f := range skill.Files {
-			p.Files = append(p.Files, plan.File{Path: filepath.Join(root, "skills", name, filepath.FromSlash(f.Path)), Data: f.Data})
+			p.Files = append(p.Files, plan.File{Path: filepath.Join(root, "skills", name, filepath.FromSlash(f.Path)), Data: f.Data, Executable: f.Executable})
 		}
 	}
 	wfPath := filepath.Join(req.Scope.Home, ".rig", "workflows", req.Workflow.Name+".json")

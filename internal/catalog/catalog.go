@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -312,12 +313,10 @@ func readSkillDir(fsys fs.FS, dir, name string, lp func(string) string) (model.S
 	if err != nil {
 		return model.Skill{}, fmt.Errorf("%s: %w", lp(dir), err)
 	}
-	var skill []model.File
 	var main []byte
-	for _, p := range sortedKeys(files) {
-		skill = append(skill, model.File{Path: p, Data: files[p]})
-		if p == "SKILL.md" {
-			main = files[p]
+	for _, f := range files {
+		if f.Path == "SKILL.md" {
+			main = f.Data
 		}
 	}
 	if main == nil {
@@ -327,12 +326,12 @@ func readSkillDir(fsys fs.FS, dir, name string, lp func(string) string) (model.S
 	if err != nil {
 		return model.Skill{}, fmt.Errorf("%s: %w", lp(dir+"/SKILL.md"), err)
 	}
-	return model.Skill{Name: name, Description: desc, Files: skill}, nil
+	return model.Skill{Name: name, Description: desc, Files: files}, nil
 }
 
-// readTree returns every file under dir keyed by slash path relative to dir.
-func readTree(fsys fs.FS, dir string) (map[string][]byte, error) {
-	out := map[string][]byte{}
+// readTree returns every file under dir, sorted by its slash path relative to dir.
+func readTree(fsys fs.FS, dir string) ([]model.File, error) {
+	var out []model.File
 	err := fs.WalkDir(fsys, dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -350,9 +349,15 @@ func readTree(fsys fs.FS, dir string) (map[string][]byte, error) {
 		if err != nil {
 			return err
 		}
-		out[strings.TrimPrefix(p, dir+"/")] = data
+		// Stat, not d.Info: the bit is that of the file a link leads to.
+		info, err := fs.Stat(fsys, p)
+		if err != nil {
+			return err
+		}
+		out = append(out, model.File{Path: strings.TrimPrefix(p, dir+"/"), Data: data, Executable: info.Mode()&0o100 != 0})
 		return nil
 	})
+	slices.SortFunc(out, func(a, b model.File) int { return strings.Compare(a.Path, b.Path) })
 	return out, err
 }
 
@@ -412,7 +417,10 @@ func readHarnesses(fsys fs.FS, lp func(string) string, s *source) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", lp(dir), err)
 		}
-		s.harness[e.Name()] = files
+		s.harness[e.Name()] = map[string][]byte{}
+		for _, f := range files {
+			s.harness[e.Name()][f.Path] = f.Data
+		}
 	}
 	return nil
 }
