@@ -146,7 +146,21 @@ func unplaced(a install.ActivationState, home string) error {
 	} else if a.Home != "" && a.Home != home {
 		return ownLines(fmt.Sprintf("the files of the activation made globally were recorded under a different home path, so rig-crew cannot switch its skills off\nthat home is %s\nrun with the home folder that use ran with", showText(a.Home)))
 	}
-	return ownLines(fmt.Sprintf("some files rig-crew recorded for the activation %s lie outside %s, so it cannot switch off its skills", which, showText(folder)))
+	text := fmt.Sprintf("some files rig-crew recorded for the activation %s lie outside %s, so it cannot switch off its skills", which, showText(folder))
+	if a.Moved {
+		text += "\nthe folder was moved from " + showText(a.RecordedFor)
+		off := showCommand(offCommand(install.LevelProject, a.Project, a.Harness), "project path", a.Project)
+		// The profiles are the record's, and quoteArg does not make any text safe
+		// to paste on Windows.
+		if slices.ContainsFunc(a.Profiles, func(p string) bool { return !plainName.MatchString(p) }) {
+			text += "\nto switch it off, run: " + off + "\nTo take its record over instead, run use there with the profile you want."
+		} else {
+			use := "rig-crew use " + strings.Join(a.Profiles, ",") + " --project " + quoteArg(a.Project) + harnessFlag(a.Harness)
+			text += fmt.Sprintf("\nto take its record over, run: %s\nor to switch it off, run: %s",
+				showCommand(use, "project path", a.Project), off)
+		}
+	}
+	return ownLines(text)
 }
 
 // dryUse is the plan of use at the level of a with profiles, if use would accept it.

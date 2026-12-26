@@ -2,7 +2,11 @@ package install
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -119,9 +123,34 @@ type ActivationState struct {
 	Project string
 	plan.Activation
 	Files []string // absolute paths the record lists
-	// Unplaced is set when some recorded files could not be placed in Files.
+	// Unplaced is set when some recorded files could not be placed in Files, or
+	// the record names another folder.
 	Unplaced bool
 	Home     string // the home the record was made under, if recorded
+
+	// A project record only. RecordedFor is the folder it names, when that is
+	// not Project. Moved is set when that is a proven move, and Unusable when the
+	// record names another folder or home and is not one.
+	RecordedFor string
+	Moved       bool
+	Unusable    bool
+	// Unchecked says why the record of RecordedFor could not be looked for.
+	Unchecked error
+
+	movedFiles    []string // Files of a proven move, placed in Project
+	movedUnplaced bool
+}
+
+// TakenOver is st with the files of each proven move placed in the folder the
+// record is in now. use and status judge by it; run does not.
+func (st State) TakenOver() State {
+	st.Activations = slices.Clone(st.Activations)
+	for i := range st.Activations {
+		if a := &st.Activations[i]; a.Moved {
+			a.Files, a.Unplaced = a.movedFiles, a.movedUnplaced
+		}
+	}
+	return st
 }
 
 // State is what the v2 manifests record.
@@ -159,8 +188,7 @@ func ReadState(home, project string) (State, error) {
 				st.Packs = append(st.Packs, PackState{Owner: name, Harness: r.Harness, Scope: scope, Project: proj})
 			}
 			if r.Activation != nil {
-				files := recordedFiles(r, sd)
-				st.Activations = append(st.Activations, ActivationState{Owner: name, Scope: scope, Project: proj, Activation: plan.Activation{Harness: r.Activation.Harness, Level: r.Activation.Level, Profiles: r.Activation.Profiles, Packs: r.Activation.Packs}, Files: files, Unplaced: len(files) < len(r.Files), Home: r.Home})
+				st.Activations = append(st.Activations, activationState(name, r, sd, home, scope, proj, g.projects))
 			}
 		}
 	}
@@ -190,6 +218,160 @@ func ReadState(home, project string) (State, error) {
 		collect(m, pdir, "project", proj)
 	}
 	return st, nil
+}
+
+// activationState is what the record r of owner, in the state dir sd, says.
+// listed is the global list.
+func activationState(owner string, r *roleRec, sd, home, scope, proj string, listed []string) ActivationState {
+	a := ActivationState{Owner: owner, Scope: scope, Project: proj, Home: r.Home}
+	if x := r.Activation; x != nil {
+		a.Activation = plan.Activation{Harness: x.Harness, Level: x.Level, Profiles: x.Profiles, Packs: x.Packs}
+	}
+	a.Files = recordedFiles(r, sd)
+	a.Unplaced = len(a.Files) < len(r.Files)
+	if scope != "project" {
+		return a
+	}
+	// A record of another folder has no file placed, even one below this folder.
+	if a.RecordedFor = namedFolder(r, sd); a.RecordedFor != "" {
+		a.Files, a.Unplaced = nil, true
+	} else if r.Home == "" || r.Home == home {
+		return a
+	}
+	t := claim(r, home, proj, listed)
+	if t == nil {
+		a.Unusable = true
+		return a
+	}
+	there, err := recordThere(t.from)
+	if a.Unchecked = err; err != nil || there {
+		a.Unusable = true
+		return a
+	}
+	moved := *r
+	t.move(&moved)
+	a.Moved = true
+	a.movedFiles = recordedFiles(&moved, sd)
+	a.movedUnplaced = len(a.movedFiles) < len(r.Files)
+	return a
+}
+
+// namedFolder is the folder that r, a record in the state dir sd, names, or ""
+// when that is the folder sd is in.
+func namedFolder(r *roleRec, sd string) string {
+	if r.Project != "" && r.Project != filepath.Dir(sd) {
+		return r.Project
+	}
+	if r.Root != "" && checkRoot(r.Root, sd) != nil {
+		return filepath.Dir(r.Root)
+	}
+	return ""
+}
+
+// ProjectFile is what the manifest in a project folder says, read by itself.
+type ProjectFile struct {
+	Path    string
+	Invalid bool // not JSON, or it holds a null record
+	// NoList is set when the global list cannot be read, so no move is proven.
+	NoList bool
+	// Records are all its records, those of no activation too.
+	Records []ActivationState
+}
+
+// ReadProject reads the manifest in the folder dir alone, so it opens no folder
+// that the manifest names but a listed one that is proven to have moved. One it
+// cannot read, or of another version, gives no records: ReadState reports it.
+func ReadProject(home, dir string) ProjectFile {
+	sd := filepath.Join(dir, stateDir)
+	f := ProjectFile{Path: v2ManifestPath(sd)}
+	if checkPath(home) != nil || checkPath(dir) != nil {
+		return f
+	}
+	s, err := readSnap([]target{{path: f.Path, base: sd}})
+	if err != nil || !s[f.Path].exists {
+		return f
+	}
+	var v struct {
+		Version int `json:"version"`
+	}
+	if !json.Valid(s[f.Path].data) {
+		f.Invalid = true
+		return f
+	}
+	if json.Unmarshal(s[f.Path].data, &v) == nil && v.Version != manifestVersion2 {
+		return f
+	}
+	m, err := decodeManifest(s[f.Path], true)
+	if err != nil {
+		f.Invalid = true
+		return f
+	}
+	gdir := filepath.Join(home, stateDir)
+	var listed []string
+	if g, err := readManifestAt(v2ManifestPath(gdir), gdir, true); err != nil {
+		f.NoList = true // the command's own read reports it
+	} else {
+		listed = g.projects
+	}
+	for _, name := range sortedKeys(m.Roles) {
+		if name != userOwner {
+			f.Records = append(f.Records, activationState(name, m.Roles[name], sd, home, "project", dir, listed))
+		}
+	}
+	return f
+}
+
+// takeover is a move of the records of a project manifest from the folder they
+// name to the one the manifest is in.
+type takeover struct {
+	from, to, home string
+	own            string // the owner of the record the command goes by
+}
+
+// fits reports a project activation of this home, rooted directly in from.
+func (t *takeover) fits(r *roleRec) bool {
+	return r != nil && recLevel(r.Activation) == LevelProject && r.Project == t.from && r.Home == t.home &&
+		checkPath(r.Root) == nil && filepath.Dir(r.Root) == t.from &&
+		checkRoot(filepath.Join(t.to, filepath.Base(r.Root)), filepath.Join(t.to, stateDir)) == nil
+}
+
+// move makes r name the folder it is in now.
+func (t *takeover) move(r *roleRec) {
+	r.Project, r.Root = t.to, filepath.Join(t.to, filepath.Base(r.Root))
+}
+
+// claim is the takeover that r asks for in the folder dir, before the folder it
+// names is looked at. That folder must be listed letter for letter.
+func claim(r *roleRec, home, dir string, listed []string) *takeover {
+	if r == nil || r.Project == dir || checkPath(r.Project) != nil || !slices.Contains(listed, r.Project) {
+		return nil
+	}
+	t := &takeover{from: r.Project, to: dir, home: home}
+	if !t.fits(r) {
+		return nil
+	}
+	return t
+}
+
+// recordThere reports that the folder p has a manifest, of any kind. It is an
+// error when that cannot be told: a link, a file for a folder, or no permission.
+func recordThere(p string) (bool, error) {
+	path := p
+	for i, name := range []string{"", stateDir, "manifest.json"} {
+		path = filepath.Join(path, name)
+		fi, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("checking %s: %w", path, err)
+		case fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0:
+			return false, &SymlinkError{Path: path}
+		case i < 2 && !fi.IsDir():
+			return false, fmt.Errorf("checking %s: it is not a folder", path)
+		}
+	}
+	return true, nil
 }
 
 // recordedFiles lists the files of r, a record in the state dir sd. A project's

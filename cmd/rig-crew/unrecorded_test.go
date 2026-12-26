@@ -1410,16 +1410,13 @@ func TestUnrecorded_Edges(t *testing.T) {
 		unclaimed(t, errs)
 		wantPrinted(t, errs)
 	})
-	t.Run("a record of another folder is left to use", func(t *testing.T) {
+	t.Run("a record of a moved folder is taken over", func(t *testing.T) {
 		c := newCodexRun(t)
 		c.activate(t, "tech-lead", c.repo)
 		to := c.repo + "-moved"
 		rename(t, c.repo, to)
 		for _, args := range [][]string{{"use", "tech-lead", "--project", to}, {"use", "--off", "--project", to}} {
-			code, _, errs := c.run(append(args, "--harness", "codex")...)
-			if code != 1 || len(listedPaths(errs)) != 0 {
-				t.Fatalf("%v: code=%d err=%q", args, code, errs)
-			}
+			c.ok(t, append(args, "--harness", "codex")...)
 		}
 	})
 	t.Run("a session below the repository root, and in the home folder", func(t *testing.T) {
@@ -1494,7 +1491,8 @@ func TestUnrecorded_Edges(t *testing.T) {
 			c.record(t, c.repo, "codex", func(rec map[string]any) { rec["home"] = other })
 			writeFile(t, copied(c.repo, "extra", ownMark), `{"skill":"extra","files":[]}`)
 			code, _, errs := c.run("use", "tech-lead", "--project", c.repo, "--harness", "codex")
-			if code != 1 || len(listedPaths(errs)) != 0 {
+			want := folders(c.repo, append([]string{"extra"}, leadSkills...))
+			if code != 1 || !slices.Equal(listedPaths(errs), want) {
 				t.Fatalf("code=%d err=%q", code, errs)
 			}
 			// Nor does run's refusal send the user to move them.

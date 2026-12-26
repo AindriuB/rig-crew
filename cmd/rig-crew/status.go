@@ -26,6 +26,8 @@ type levelOut struct {
 	Packs       []string `json:"packs"`
 	AlwaysBytes int      `json:"alwaysBytes"`
 	Unknown     []string `json:"unknown,omitempty"` // packs not in the catalog, so not counted
+	// RecordedFor is the folder a project's record names, when not Project.
+	RecordedFor string `json:"recordedFor,omitempty"`
 }
 
 type sessionOut struct {
@@ -48,7 +50,7 @@ type statusOut struct {
 
 // levelOf describes one activation, with the always-on steering size of its packs.
 func levelOf(c *catalog.Catalog, a install.ActivationState) levelOut {
-	l := levelOut{Project: a.Project, Harness: a.Harness, Profiles: a.Profiles, Packs: a.Packs}
+	l := levelOut{Project: a.Project, Harness: a.Harness, Profiles: a.Profiles, Packs: a.Packs, RecordedFor: a.RecordedFor}
 	for _, n := range a.Packs {
 		p, err := c.Pack(n)
 		if err != nil {
@@ -69,7 +71,11 @@ func (l levelOut) String() string {
 	if len(l.Unknown) > 0 {
 		s += " (not in the catalog: " + showNames(l.Unknown) + ")"
 	}
-	return s + "  harness " + showName(l.Harness)
+	s += "  harness " + showName(l.Harness)
+	if l.RecordedFor != "" {
+		s += "  recorded for " + showText(l.RecordedFor)
+	}
+	return s
 }
 
 func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
@@ -97,6 +103,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	if err != nil {
 		return fail(err)
 	}
+	st = st.TakenOver()
 	out := statusOut{Installed: []installedOut{}, Global: []levelOut{}, Projects: []levelOut{}, Stale: st.Stale, Sessions: []sessionOut{}}
 	installed := map[string][]string{} // harnesses by pack name
 	for _, p := range st.Packs {
@@ -143,7 +150,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		fmt.Fprintf(stdout, "project %s: nothing active\n", showText(project))
 	}
 	for _, s := range out.Stale {
-		fmt.Fprintf(stdout, "stale %s: its record is gone\n", showText(s))
+		fmt.Fprintf(stdout, "stale %s: its record is gone; if the folder was moved, use in the new place takes it over\n", showText(s))
 	}
 	for _, o := range out.Outdated {
 		fmt.Fprintln(stdout, o)
