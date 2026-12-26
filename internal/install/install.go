@@ -789,6 +789,7 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 			out.ops = append(out.ops, op{path: f.Path, data: f.Data})
 		}
 	}
+	first := len(out.ops)
 	for _, rel := range sortedKeys(old.Files) {
 		abs, ok := absRel(root, rel)
 		if !ok {
@@ -801,6 +802,7 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 		cur := c.get(abs)
 		switch {
 		case !cur.exists:
+			out.prune = append(out.prune, abs) // a kill leaves its folders
 		case hashHex(cur.data) != old.Files[rel]:
 			c.conflict(abs, "modified since rig-crew wrote it")
 		default:
@@ -809,6 +811,7 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 			out.prune = append(out.prune, abs)
 		}
 	}
+	marksLast(out.ops[first:])
 
 	planned := map[string]bool{}
 	for _, m := range p.Merges {
@@ -1004,6 +1007,7 @@ func computeUninstall(root, role, mpath string, v2 bool, snap snapshot, where, h
 		wfHome = home
 	}
 
+	first := len(out.ops)
 	for _, rel := range sortedKeys(rec.Files) {
 		abs, ok := absRel(root, rel)
 		if !ok {
@@ -1015,6 +1019,7 @@ func computeUninstall(root, role, mpath string, v2 bool, snap snapshot, where, h
 		case len(owners(man, role, rel)) > 0:
 			c.act(abs, KindUnchanged) // another role still owns it
 		case !cur.exists:
+			out.prune = append(out.prune, abs) // a kill leaves its folders
 		case hashHex(cur.data) != rec.Files[rel]:
 			c.conflict(abs, "modified since rig-crew wrote it")
 		default:
@@ -1023,6 +1028,7 @@ func computeUninstall(root, role, mpath string, v2 bool, snap snapshot, where, h
 			out.prune = append(out.prune, abs)
 		}
 	}
+	marksLast(out.ops[first:])
 	for _, mr := range rec.Merges {
 		abs, ok := absRel(root, mr.Path)
 		if !ok {
@@ -1054,6 +1060,18 @@ func computeUninstall(root, role, mpath string, v2 bool, snap snapshot, where, h
 		out.ops = append(out.ops, op{path: mpath, data: encodeManifest(man)})
 	}
 	return out, nil
+}
+
+// marksLast puts the removals of the engine's own .rig-crew- files after the
+// others, so that after a kill a copy still has its mark.
+func marksLast(removals []op) {
+	mark := func(o op) int {
+		if strings.HasPrefix(filepath.Base(o.path), ".rig-crew-") {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(removals, func(a, b op) int { return mark(a) - mark(b) })
 }
 
 func bytesEq(a, b []byte) bool { return string(a) == string(b) }

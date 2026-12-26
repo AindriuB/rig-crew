@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,6 +151,17 @@ func unusableRecord(st install.State, harnessName, level, project, home string) 
 	})
 }
 
+// holdsNothing reports a folder with no file at any depth, as a killed removal
+// leaves. A link, and what cannot be read, count as a file.
+func holdsNothing(dir string) bool {
+	return filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			return fs.ErrExist
+		}
+		return err
+	}) == nil
+}
+
 // usersBlocked is the refusal of use and use --off at a level whose record
 // lists files in a folder that is now the user's own. base is the home folder or
 // the project. The caller leaves an unusable record be.
@@ -165,6 +177,7 @@ func usersBlocked(st install.State, h harness.Harness, level, base string) error
 		}
 	}
 	folders, advice := finder.Users(usableRecords(st, h.Name()), there)
+	folders = slices.DeleteFunc(folders, holdsNothing)
 	if len(folders) == 0 {
 		return nil
 	}
