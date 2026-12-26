@@ -623,6 +623,25 @@ func TestCodexActivation_WritesTheMark(t *testing.T) {
 	}
 }
 
+// Windows reads a backslash as a separator, so a name in installed.json with one
+// is refused there; elsewhere it is one name. Either way the writes stay put.
+func TestCodexActivation_BackslashInInstalledNames(t *testing.T) {
+	for _, tc := range []struct{ skill, file string }{{`..\mine`, "SKILL.md"}, {"x", `..\..\mine\SKILL.md`}} {
+		pack := capability("a")
+		pack.skills[tc.skill] = map[string]string{tc.file: "s"}
+		p, err := codex.New().RenderActivation(nil, request(t, "global", []model.Pack{capA}, pack))
+		if err != nil {
+			continue
+		}
+		dir := filepath.Join(p.Root, "skills", tc.skill)
+		for _, f := range p.Files {
+			if rel, err := filepath.Rel(dir, f.Path); err != nil || !filepath.IsLocal(rel) || filepath.Dir(dir) != filepath.Join(p.Root, "skills") {
+				t.Errorf("skill %q: writes %s", tc.skill, f.Path)
+			}
+		}
+	}
+}
+
 func TestCodexSession_StaleCopiesReadOnlyWhatCanMatch(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no pipes or file modes here")

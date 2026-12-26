@@ -218,7 +218,8 @@ func (v *view) packFiles(dir string) (c class, recorded, marked []packFile) {
 	}
 	if m != nil {
 		for _, p := range m.Files {
-			if !fs.ValidPath(p) || path.Base(p) != skillFile {
+			// Localize refuses a backslash on Windows, where it is a separator.
+			if _, err := filepath.Localize(p); err != nil || path.Base(p) != skillFile {
 				continue
 			}
 			if i, _ := within(dir, p); i != nil && i.Mode().IsRegular() {

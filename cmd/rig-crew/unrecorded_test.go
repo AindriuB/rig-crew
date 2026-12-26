@@ -1180,7 +1180,11 @@ func TestUnrecorded_Planted(t *testing.T) {
 	// A mark that lists what is not its folder's SKILL.md files.
 	odd := plant("odd", `{"skill":"odd","files":["../../../../`+filepath.Base(filepath.Dir(outside))+`/SKILL.md","`+
 		filepath.ToSlash(outside)+`","notes.md","../discover/SKILL.md","link/SKILL.md","gone/SKILL.md",`+
-		`"notes.md/SKILL.md","folder/SKILL.md","SKILL.md"]}`)
+		`"notes.md/SKILL.md","folder/SKILL.md",`+
+		// Windows reads a backslash as a separator: out of the folder, and through the link.
+		`"..\\mine/SKILL.md","link\\x/SKILL.md","SKILL.md"]}`)
+	mine := ownSkill(t, copied(c.repo, "mine"), "mine", "mine")
+	beyond := ownSkill(t, filepath.Join(filepath.Dir(outside), "x"), "x", "out")
 	writeFile(t, filepath.Join(odd, "folder", "SKILL.md", "x"), "x")
 	writeFile(t, filepath.Join(odd, "notes.md"), "n")
 	writeFile(t, filepath.Join(odd, "SKILL.md"), "s")
@@ -1209,7 +1213,7 @@ func TestUnrecorded_Planted(t *testing.T) {
 
 	off, errs := c.both(t, c.repo, "product-owner")
 	allOff(t, off, filepath.Join(odd, "SKILL.md"))
-	noneOff(t, off, outside, filepath.Join(odd, "notes.md"), filepath.Join(odd, "notes.md", "SKILL.md"), filepath.Join(odd, "folder", "SKILL.md"), copied(c.repo, "discover", "SKILL.md"),
+	noneOff(t, off, mine, beyond, filepath.Join(odd, "link", "x", "SKILL.md"), outside, filepath.Join(odd, "notes.md"), filepath.Join(odd, "notes.md", "SKILL.md"), filepath.Join(odd, "folder", "SKILL.md"), copied(c.repo, "discover", "SKILL.md"),
 		filepath.Join(odd, "link", "SKILL.md"), copied(c.home, "discover", "SKILL.md"), filepath.Join(huge, "SKILL.md"))
 	for _, text := range off {
 		if strings.Contains(text, "enabled=true") || strings.Contains(text, "gone") || strings.Contains(text, "..") {
