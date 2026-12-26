@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path"
@@ -96,9 +97,15 @@ func TestRemoval_KilledPartWay(t *testing.T) {
 			// relative, because each run has its own home.
 			rel := func(e env) map[string]string {
 				out := map[string]string{}
+				// The records hold the home as JSON, which doubles a backslash.
+				quoted, err := json.Marshal(e.home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				inJSON := strings.Trim(string(quoted), `"`)
 				for p, data := range tree(t, e.home) {
-					r := strings.TrimPrefix(p, e.home)
-					out[r] = strings.ReplaceAll(data, e.home, "")
+					r := filepath.ToSlash(strings.TrimPrefix(p, e.home))
+					out[r] = strings.ReplaceAll(strings.ReplaceAll(data, inJSON, ""), e.home, "")
 				}
 				// The kill leaves the home's state folder that held a lock.
 				if out["/.rig-crew"] == "<dir>" {
