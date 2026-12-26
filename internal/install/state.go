@@ -323,7 +323,10 @@ func ReadProject(home, dir string) ProjectFile {
 
 // takeover is a move of the records of a project manifest from the folder they
 // name to the one the manifest is in.
-type takeover struct{ from, to, home string }
+type takeover struct {
+	from, to, home string
+	own            string // the owner of the record the command goes by
+}
 
 // fits reports a project activation of this home, rooted directly in from.
 func (t *takeover) fits(r *roleRec) bool {

@@ -148,15 +148,17 @@ func unplaced(a install.ActivationState, home string) error {
 	}
 	text := fmt.Sprintf("some files rig-crew recorded for the activation %s lie outside %s, so it cannot switch off its skills", which, showText(folder))
 	if a.Moved {
-		// The profiles are the record's, so each is quoted for the shell.
-		profiles := make([]string, len(a.Profiles))
-		for i, p := range a.Profiles {
-			profiles[i] = quoteArg(p)
+		text += "\nthe folder was moved from " + showText(a.RecordedFor)
+		off := showCommand(offCommand(install.LevelProject, a.Project, a.Harness), "project path", a.Project)
+		// The profiles are the record's, and quoteArg does not make any text safe
+		// to paste on Windows.
+		if slices.ContainsFunc(a.Profiles, func(p string) bool { return !plainName.MatchString(p) }) {
+			text += "\nto switch it off, run: " + off + "\nTo take its record over instead, run use there with the profile you want."
+		} else {
+			use := "rig-crew use " + strings.Join(a.Profiles, ",") + " --project " + quoteArg(a.Project) + harnessFlag(a.Harness)
+			text += fmt.Sprintf("\nto take its record over, run: %s\nor to switch it off, run: %s",
+				showCommand(use, "project path", a.Project), off)
 		}
-		use := "rig-crew use " + strings.Join(profiles, ",") + " --project " + quoteArg(a.Project) + harnessFlag(a.Harness)
-		text += fmt.Sprintf("\nthe folder was moved from %s\nto take its record over, run: %s\nor to switch it off, run: %s", showText(a.RecordedFor),
-			showCommand(use, "project path or profile name", a.Project),
-			showCommand(offCommand(install.LevelProject, a.Project, a.Harness), "project path", a.Project))
 	}
 	return ownLines(text)
 }

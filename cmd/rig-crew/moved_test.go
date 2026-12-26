@@ -416,13 +416,64 @@ func TestMoved_DryRunAsToday(t *testing.T) {
 
 // The refusals of a project that did not move see the recorded copies of a moved one.
 func TestMoved_UsersFolderStillRefused(t *testing.T) {
-	m := movedProject(t, "codex")
-	remove(t, copied(m.to, "tech-shape", ownMark))
-	for _, args := range [][]string{useArgs("codex", m.to, ""), offArgs("codex", m.to)} {
-		for _, extra := range [][]string{nil, {"--dry-run"}} {
-			errs := m.refused(t, 1, []string{"now your own"}, append(slices.Clone(args), extra...)...)
-			if got := listedPaths(errs); !slices.Equal(got, []string{copied(m.to, "tech-shape")}) {
-				t.Fatalf("listed %q", got)
+	for _, broken := range []bool{false, true} {
+		m := movedProject(t, "codex")
+		if broken {
+			// The command's own read fails then, and D's record is read by itself.
+			another := repository(t)
+			m.ok(t, "use", "lead", "--project", another)
+			writeFile(t, recordFile(another), "{")
+		}
+		remove(t, copied(m.to, "tech-shape", ownMark))
+		for _, args := range [][]string{useArgs("codex", m.to, ""), offArgs("codex", m.to)} {
+			for _, extra := range [][]string{nil, {"--dry-run"}} {
+				errs := m.refused(t, 1, []string{"now your own"}, append(slices.Clone(args), extra...)...)
+				if got := listedPaths(errs); !slices.Equal(got, []string{copied(m.to, "tech-shape")}) {
+					t.Fatalf("broken=%v: listed %q", broken, got)
+				}
+			}
+		}
+	}
+}
+
+// A planted record of the other harness names a workflow that is not in the
+// folder of workflows. Reading that folder, or through that link, would fail.
+func TestMoved_OtherRecordsWorkflowElsewhere(t *testing.T) {
+	for _, h := range bothHarnesses {
+		other := map[string]string{"claude": "codex", "codex": "claude"}[h]
+		for cmd, args := range map[string]func(h, dir string) []string{
+			"use": func(h, dir string) []string { return useArgs(h, dir, "") },
+			"off": offArgs,
+		} {
+			for _, linked := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, link %v", h, cmd, linked), func(t *testing.T) {
+					do := func(plant bool) (string, *moved) {
+						m := movedProject(t, "claude", "codex")
+						private := filepath.Join(m.home, "private")
+						planted := filepath.Join(private, "notes")
+						if err := os.MkdirAll(planted, 0o755); err != nil {
+							t.Fatal(err)
+						}
+						if linked {
+							m.symlink(t, t.TempDir(), filepath.Join(private, ownState))
+						}
+						if plant {
+							editRecord(t, m.to, other, func(rec map[string]any) { rec["workflow"] = planted })
+						}
+						code, out, errs := m.run(args(h, m.to)...)
+						said := fmt.Sprintf("%d\n%s\n%s", code, out, errs)
+						return strings.NewReplacer(m.to, "NEW", m.from, "OLD", m.home, "HOME").Replace(said), m
+					}
+					want, _ := do(false)
+					got, m := do(true)
+					if got != want || !strings.HasPrefix(got, "0\n") {
+						t.Fatalf("got %s\nwant %s", got, want)
+					}
+					rec := records(t, m.to)[ownerOf(other)]
+					if rec["project"] != m.to || rec["workflow"] != filepath.Join(m.home, "private", "notes") {
+						t.Errorf("the other record: %v", rec)
+					}
+				})
 			}
 		}
 	}
@@ -838,7 +889,7 @@ func TestMoved_WhereTheOldFolderIs(t *testing.T) {
 	}
 }
 
-// afterRefusal is what run prints to get out of a moved project.
+// What run prints in a moved project gets the user out of it.
 func TestMoved_RunNamesTheCommands(t *testing.T) {
 	listedMove := func(t *testing.T) *moved {
 		m := movedProject(t, "codex")
@@ -874,6 +925,20 @@ func TestMoved_RunNamesTheCommands(t *testing.T) {
 			t.Fatalf("err %q", errs)
 		}
 	})
+	for what, name := range map[string]string{"a quote": `x" & calc & "y`, "a substitution": "$(calc)"} {
+		t.Run("listed, a profile with "+what, func(t *testing.T) {
+			m := listedMove(t)
+			editRecord(t, m.to, "codex", func(rec map[string]any) {
+				rec["activation"].(map[string]any)["profiles"] = []string{"tech-lead", name}
+			})
+			errs := m.codexRun(m.to).stopped(t, m.to, "tech-lead",
+				[]string{"lie outside " + showText(m.to), "run use there with the profile you want"})
+			wantPrinted(t, errs, "rig-crew use --off --project "+quoteArg(m.to)+" --harness codex")
+			if strings.Contains(errs, "calc") {
+				t.Fatalf("err %q", errs)
+			}
+		})
+	}
 	t.Run("listed, not a proven move", func(t *testing.T) {
 		m := listedMove(t)
 		editRecord(t, m.to, "codex", func(rec map[string]any) { rec["home"] = m.to })

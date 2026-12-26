@@ -1120,6 +1120,7 @@ func prove(man *manifest, owner, home, sd string) (*takeover, error) {
 	if there, err := recordThere(t.from); err != nil || there {
 		return nil, err
 	}
+	t.own = owner
 	return t, nil
 }
 
@@ -1137,7 +1138,13 @@ func (t *takeover) apply(man *manifest) []movedRec {
 		if r := man.Roles[name]; t.fits(r) {
 			from := r.Root
 			t.move(r)
-			out = append(out, movedRec{name, from, r.Root, r.Workflow})
+			wf := r.Workflow
+			// Another harness's record may name any path, so only a file in the
+			// folder of workflows is read.
+			if name != t.own && filepath.Dir(wf) != filepath.Join(t.home, ".rig", "workflows") {
+				wf = ""
+			}
+			out = append(out, movedRec{name, from, r.Root, wf})
 		}
 	}
 	return out
@@ -1213,10 +1220,11 @@ func (t *takeover) projects(dir string) []string {
 	return []string{dir, t.from}
 }
 
-// recordFirst ends a takeover with the project's record, moved and otherwise as
-// it was, then the global list, then the record the run makes. A kill then leaves
-// no record of a folder that is not listed, nothing that still names the old one
-// once the record does not, and the same command still finds what to remove.
+// recordFirst ends a takeover with the record, moved and otherwise as it was,
+// then the list, then the record the run makes; a kill may leave the old folder
+// listed. Without the first write a kill could leave a record of a folder that
+// is off the list. The final record cannot go first: a rerun of use --off would
+// find none of its own and never list D for the other harness.
 func (t *takeover) recordFirst(out *outcome, mpath string, asMoved []byte) {
 	if t == nil {
 		return
