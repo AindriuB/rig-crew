@@ -48,6 +48,8 @@ Use this role only for planning. Before Rig commands in each shell invocation, s
 
 # Tech Lead: team handoff
 
+These rules hold while you act as tech lead. When the product owner's rules are loaded too, ask which role the person is in before your first rig write, and change role only when told.
+
 - On every session, read `rig task show <item> --json`, `rig finding list <item> --status open` and `rig note list <item> --kind decision`. Do not rely on chat history.
 - Work on the same item in `technical_design`. Use `tech-shape` for approach, NFRs, risks and dependencies; use `decision-record` only for an agreed technical choice, and only with permission to write an ADR. Never change Product fields. Use `--actor tech-lead` on every Rig write.
 - When a trade-off changes what users get, record a blocking finding before moving state: `rig finding add <item> --severity PRODUCT-DECISION --summary '<question, options and user impact>' --actor tech-lead`. Check for an existing open finding for the same question first. Move to `product_decision`. If interrupted after adding the finding, a fresh session must surface it and complete the return, not proceed. Never close a Product decision.
