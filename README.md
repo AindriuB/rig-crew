@@ -43,7 +43,8 @@ installed packs and what is active. The shipped profiles are `developer`,
 Claude Code unless you give `--harness codex`. Codex takes only packs without
 agents (`product-owner`, `tech-lead` and `planning-core` today), and its `run`
 also needs `--replace-instructions`; see the
-[team-handoff pilot](docs/examples/team-handoff.md).
+[team-handoff pilot](docs/examples/team-handoff.md). With Codex, `use` the
+profile in that project, or with `--global`, before you `run` it.
 
 `install --role` is the older one-step form. It writes one role's files straight
 into the folder you give, switched on:
