@@ -437,20 +437,43 @@ func TestUnrecordedClaude_UseAndOff(t *testing.T) {
 				}
 				e.use(t, "lead", base)
 				e.editSettings(t, base, func(m map[string]any) { object(m, "enabledPlugins")[plugin("owner")] = true })
-				var out string
+				extra := filepath.Join(e.ruleAt(base), "extra.md")
+				left := e.ruleAt(base) // what is listed once lead's record is gone
+				if base == e.home {
+					extra = filepath.Join(base, ".claude", "rules", "rig-crew-owner-extra.md")
+					left = extra
+				}
+				writeFile(t, extra, "x")
+				// Nothing that lead's record accounts for is named.
+				two := map[string][]string{e.settings(base): {"enabledPlugins: " + plugin("owner")}, extra: nil}
+				status, _ := e.ok(t, "status", "--project", base2project(e, base))
+				out := e.useRefused(t, "other", base)
+				for _, text := range []string{status, out} {
+					if got := claudeItems(text); !reflect.DeepEqual(got, two) {
+						t.Fatalf("listed %q, want %q\n%s", got, two, text)
+					}
+				}
 				if way == "use" {
-					out = e.useRefused(t, "other", base)
+					before := readJSON(t, e.settings(base))
+					rules := snapshot(t, filepath.Join(base, ".claude", "rules"))
+					delete(object(before, "enabledPlugins"), plugin("owner"))
+					obey(t, out)
+					delete(rules, extra)
+					if got := readJSON(t, e.settings(base)); !reflect.DeepEqual(got, before) ||
+						!reflect.DeepEqual(snapshot(t, filepath.Join(base, ".claude", "rules")), rules) {
+						t.Fatalf("settings %v, want %v", got, before)
+					}
 				} else {
 					var code int
 					if code, out = e.offBoth(t, base); code != 1 {
 						t.Fatalf("code=%d out=%q", code, out)
 					}
+					want := map[string][]string{e.settings(base): two[e.settings(base)], left: nil}
+					if got := claudeItems(out); !reflect.DeepEqual(got, want) {
+						t.Fatalf("listed %q, want %q", got, want)
+					}
+					obey(t, out)
 				}
-				if !slices.Contains(claudeItems(out)[e.settings(base)], "enabledPlugins: "+plugin("owner")) ||
-					slices.Contains(claudeItems(out)[e.settings(base)], "enabledPlugins: "+plugin("lead")) {
-					t.Fatalf("listed %q", out)
-				}
-				obey(t, out)
 				e.recovered(t, base)
 			})
 		}
@@ -633,6 +656,19 @@ func TestUnrecordedClaude_Planted(t *testing.T) {
 			t.Fatalf("code=%d out=%q", code, out)
 		}
 	})
+	t.Run("a record with a file that cannot be placed", func(t *testing.T) {
+		e := claudeEnv(t)
+		e.use(t, "lead", e.proj)
+		editManifest(t, e.proj, func(r map[string]any) {
+			rec := r["activation:project"].(map[string]any)
+			rec["files"].(map[string]any)["../outside"] = ""
+		})
+		session, errs := e.claudeSession(t, e.proj, "owner")
+		wantOff(t, session, "lead")
+		if got := reports(errs); len(got) != 1 || !strings.HasPrefix(got[0], "report unrecorded-copies: ") {
+			t.Fatalf("%q", errs)
+		}
+	})
 	t.Run("a project's record does not speak for the home folder", func(t *testing.T) {
 		for _, level := range []string{"project", "global"} {
 			e := claudeEnv(t)
@@ -752,8 +788,13 @@ func TestUnrecordedClaude_Levels(t *testing.T) {
 	t.Run("the session starts in the home folder", func(t *testing.T) {
 		e := claudeEnv(t)
 		e.unrecord(t, "lead", e.home)
+		// The home folder's local settings are no place.
+		writeFile(t, filepath.Join(e.home, ".claude", "settings.local.json"), `{"enabledPlugins":{"other@rig-crew-other":true}}`)
 		session, errs := e.claudeSession(t, e.home, "owner")
 		wantOff(t, session, "lead")
+		if _, said := enabled(t, session, "other"); said {
+			t.Fatalf("local settings of the home folder read: %s", session)
+		}
 		if code, _ := e.printed(t, errs, e.home); code != 1 {
 			t.Fatalf("code=%d", code)
 		}

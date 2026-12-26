@@ -24,10 +24,12 @@ import (
 )
 
 // A plugin entry is unrecorded when a settings file has it on and no usable
-// record of that file's level has the pack. rig-crew only ever reports it.
+// record of that file's level has the pack. rig-crew never edits the file for
+// it: it reports it, and a session file switches it off.
 
 const (
 	maxSettings    = 1 << 20
+	tooLarge       = "it is larger than 1 MiB"
 	unrecordedHelp = "remove the entries listed under each settings file from it and keep the rest of the file, " +
 		"but keep a permission that you added yourself; move each rules file or folder that is listed without entries away, " +
 		"or delete it if nothing of yours is in it"
@@ -60,7 +62,7 @@ func (*Harness) UnrecordedEntries(at harness.Folder, home bool, records []harnes
 		name = "settings.json"
 	}
 	full := filepath.Join(at.Path, ".claude", name)
-	if anySame(gone, full) {
+	if hasEntry(gone, full) {
 		return nil, nil, "", nil
 	}
 	var data []byte
@@ -70,8 +72,11 @@ func (*Harness) UnrecordedEntries(at harness.Folder, home bool, records []harnes
 			data, rewrite = d, true
 		}
 	}
-	if !rewrite {
+	switch {
+	case !rewrite:
 		data, why = readSettings(at.FS, path.Join(".claude", name))
+	case len(data) > maxSettings:
+		why = tooLarge
 	}
 	var s *settings
 	if why == "" && data != nil {
@@ -97,15 +102,18 @@ func (*Harness) UnrecordedEntries(at harness.Folder, home bool, records []harnes
 	if len(packs) == 0 {
 		return nil, nil, "", nil
 	}
+	// Records hold no merge keys here, so any record of the place may account
+	// for env and permissions, and they are left out.
+	bare := !slices.ContainsFunc(records, func(a harness.Active) bool { return ofPlace(a, at.Path, home) })
 	for _, v := range []string{"RIG_ACTOR", "RIG_WORKFLOW"} {
-		if _, ok := s.Env[v]; ok {
+		if _, ok := s.Env[v]; ok && bare {
 			list = append(list, "env: "+v)
 		}
 	}
 	for _, kind := range []string{"allow", "deny"} {
 		values, _ := s.Permissions[kind].([]any)
 		for _, v := range values {
-			if rule, ok := v.(string); ok && strings.HasPrefix(rule, "Bash(rig ") {
+			if rule, ok := v.(string); ok && strings.HasPrefix(rule, "Bash(rig ") && bare {
 				if line := "permissions." + kind + ": " + rule; !slices.Contains(list, line) {
 					list = append(list, line)
 				}
@@ -133,43 +141,55 @@ func unrecordedPlugins(h *Harness, at harness.Folder, home bool, records []harne
 // recorded reports a record of this very place that has the pack.
 func recorded(records []harness.Active, base string, home bool, pack string) bool {
 	return slices.ContainsFunc(records, func(a harness.Active) bool {
-		here := a.Level == levelGlobal
-		if !home {
-			here = a.Level == levelProject && same(a.Project, base)
-		}
-		return here && slices.Contains(a.Packs, pack)
+		return ofPlace(a, base, home) && slices.Contains(a.Packs, pack)
 	})
 }
 
-// rules are what rig-crew wrote beside the entries: a project's rules folder
-// that still holds a file, or the home's unrecorded files of the listed packs.
-func rules(at harness.Folder, home bool, packs []string, records []harness.Active, gone []string) []string {
-	if !home {
-		const dir = ".claude/rules/rig-crew"
-		held := false
-		// What cannot be read holds nothing that can be listed.
-		_ = fs.WalkDir(at.FS, dir, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || anySame(gone, filepath.Join(at.Path, filepath.FromSlash(p))) {
-				return nil
-			}
-			held = true
-			return fs.SkipAll
-		})
-		if held {
-			return []string{filepath.Join(at.Path, filepath.FromSlash(dir))}
-		}
-		return nil
+// ofPlace reports a record of the home folder, or of the project at base.
+func ofPlace(a harness.Active, base string, home bool) bool {
+	if home {
+		return a.Level == levelGlobal
 	}
+	return a.Level == levelProject && same(a.Project, base)
+}
+
+// rules are what rig-crew wrote beside the entries and no record lists: a
+// project's rules folder, or each other file in it where a record lists one
+// there, and the home's files of the listed packs.
+func rules(at harness.Folder, home bool, packs []string, records []harness.Active, gone []string) []string {
 	var listed []string
 	for _, a := range records {
 		listed = append(listed, a.Files...)
+	}
+	if !home {
+		const dir = ".claude/rules/rig-crew"
+		var others []string
+		recordedHere := false
+		// What cannot be read holds nothing that can be listed.
+		_ = fs.WalkDir(at.FS, dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			switch full := filepath.Join(at.Path, filepath.FromSlash(p)); {
+			case hasEntry(gone, full):
+			case hasEntry(listed, full):
+				recordedHere = true
+			default:
+				others = append(others, full)
+			}
+			return nil
+		})
+		if len(others) > 0 && !recordedHere {
+			return []string{filepath.Join(at.Path, filepath.FromSlash(dir))}
+		}
+		return others
 	}
 	files, _ := fs.ReadDir(at.FS, ".claude/rules")
 	var out []string
 	for _, f := range files {
 		full := filepath.Join(at.Path, ".claude", "rules", f.Name())
 		ofPack := slices.ContainsFunc(packs, func(p string) bool { return strings.HasPrefix(f.Name(), "rig-crew-"+p+"-") })
-		if ofPack && !f.IsDir() && !anySame(listed, full) && !anySame(gone, full) {
+		if ofPack && !f.IsDir() && !anySame(listed, full) && !hasEntry(gone, full) {
 			out = append(out, full)
 		}
 	}
@@ -188,6 +208,19 @@ func same(a, b string) bool {
 
 func anySame(list []string, p string) bool {
 	return slices.ContainsFunc(list, func(o string) bool { return same(o, p) })
+}
+
+// hasEntry is anySame without following a link at the end of a path: a link to
+// a file is not that file, and stays when the file goes.
+func hasEntry(list []string, p string) bool {
+	pi, perr := os.Lstat(p)
+	return slices.ContainsFunc(list, func(o string) bool {
+		if o == p {
+			return true
+		}
+		oi, oerr := os.Lstat(o)
+		return perr == nil && oerr == nil && os.SameFile(pi, oi)
+	})
 }
 
 // readSettings gives the content of a settings file, nothing for a missing one,
@@ -213,7 +246,7 @@ func readSettings(fsys fs.FS, name string) ([]byte, string) {
 		return nil, unreadable
 	}
 	if len(data) > maxSettings {
-		return nil, "it is larger than 1 MiB"
+		return nil, tooLarge
 	}
 	return data, ""
 }

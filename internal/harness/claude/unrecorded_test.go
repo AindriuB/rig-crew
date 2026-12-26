@@ -84,6 +84,22 @@ func TestClaudeUnrecorded_EnabledPlugins(t *testing.T) {
 		t.Fatalf("rules: %q", paths)
 	}
 
+	// What a usable record of the place lists is left out, and so is all that
+	// its merges may account for.
+	other := put(t, filepath.Join(rules, "sub", "b.md"), "x")
+	mineOnly := []harness.Active{{Level: "project", Project: proj, Files: []string{rule}}}
+	bare := []string{"enabledPlugins: a-b@rig-crew-a-b", "enabledPlugins: a@rig-crew-a"}
+	if paths, entries, _ := look(folderAt(proj), false, mineOnly, nil, nil); !slices.Equal(paths, []string{file, other}) || !slices.Equal(entries, bare) {
+		t.Fatalf("recorded: %q %q", paths, entries)
+	}
+	mineOnly[0].Files = []string{rule, other}
+	if paths, _, _ := look(folderAt(proj), false, mineOnly, nil, nil); !slices.Equal(paths, []string{file}) {
+		t.Fatalf("all recorded: %q", paths)
+	}
+	if err := os.RemoveAll(filepath.Dir(other)); err != nil {
+		t.Fatal(err)
+	}
+
 	// A dry run judges what a removal would leave.
 	if paths, _, _ := look(folderAt(proj), false, nil, []string{rule}, nil); !slices.Equal(paths, []string{file}) {
 		t.Fatalf("gone rule: %q", paths)
@@ -93,6 +109,13 @@ func TestClaudeUnrecorded_EnabledPlugins(t *testing.T) {
 	}
 	if paths, _, _ := look(folderAt(proj), false, nil, nil, map[string][]byte{file: []byte("{}")}); paths != nil {
 		t.Fatalf("rewritten settings: %q", paths)
+	}
+
+	// Rewritten bytes have the size limit of the disk.
+	large := map[string][]byte{file: []byte(settings + strings.Repeat(" ", 1<<20))}
+	if paths, _, reports := look(folderAt(proj), false, nil, nil, large); paths != nil || len(reports) != 1 ||
+		!strings.HasSuffix(reports[0].Message, ": it is larger than 1 MiB") {
+		t.Fatalf("large rewrite: %q %v", paths, reports)
 	}
 
 	// At home, the unrecorded rules files of the listed packs.
@@ -109,6 +132,26 @@ func TestClaudeUnrecorded_EnabledPlugins(t *testing.T) {
 	records := []harness.Active{{Level: "project", Project: proj, Files: []string{kept}}}
 	if paths, _, _ := look(folderAt(home), true, records, []string{gone}, nil); !slices.Equal(paths, []string{hs, mine}) {
 		t.Fatalf("home: %q", paths)
+	}
+}
+
+// A link that outlives a removal stays, so a dry run must not take it as gone,
+// and a link to a recorded file is not itself recorded.
+func TestClaudeUnrecorded_LinkedRule(t *testing.T) {
+	proj := t.TempDir()
+	file := put(t, filepath.Join(proj, ".claude", "settings.local.json"), `{"enabledPlugins":{"a@rig-crew-a":true}}`)
+	rules := filepath.Join(proj, ".claude", "rules", "rig-crew")
+	rule := put(t, filepath.Join(rules, "a-x.md"), "x")
+	mine := filepath.Join(rules, "mine.md")
+	if err := os.Symlink(rule, mine); err != nil {
+		t.Skipf("cannot make a symlink: %v", err)
+	}
+	if paths, _, _ := look(folderAt(proj), false, nil, []string{rule}, nil); !slices.Equal(paths, []string{file, rules}) {
+		t.Fatalf("gone: %q", paths)
+	}
+	records := []harness.Active{{Level: "project", Project: proj, Files: []string{rule}}}
+	if paths, _, _ := look(folderAt(proj), false, records, nil, nil); !slices.Equal(paths, []string{file, mine}) {
+		t.Fatalf("recorded: %q", paths)
 	}
 }
 
@@ -139,6 +182,7 @@ func TestClaudeUnrecorded_OddSettings(t *testing.T) {
 		{"enabledPlugins a list", write(`{"enabledPlugins":["secret"]}`), "enabledPlugins is not an object", false},
 		{"enabledPlugins null", write(`{"enabledPlugins":null}`), "", false},
 		{"other parts of another shape", write(`{"env":1,"permissions":"x","enabledPlugins":{"a@rig-crew-a":true,"n":1e999}}`), "", true},
+		{".claude a file", func(t *testing.T, file string) { put(t, filepath.Dir(file), "") }, "", false},
 		{"a folder", func(t *testing.T, file string) { put(t, filepath.Join(file, "x"), "") }, "it is not a regular file", false},
 		{"large", write(on + strings.Repeat(" ", 1<<20)), "it is larger than 1 MiB", false},
 		{"just small enough", write(on + strings.Repeat(" ", 1<<20-len(on))), "", true},
@@ -183,6 +227,17 @@ func TestClaudeUnrecorded_OddSettings(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a folder name adds no line", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("no newline in a Windows file name")
+		}
+		proj := filepath.Join(t.TempDir(), "a\noutdated ")
+		put(t, filepath.Join(proj, ".claude", "settings.local.json"), "{")
+		_, _, reports := look(folderAt(proj), false, nil, nil, nil)
+		if len(reports) != 1 || strings.Contains(reports[0].Message, "\n") {
+			t.Fatalf("reports %q", reports)
+		}
+	})
 	// A folder name cannot forge a line of a report.
 	if got := shown("a\nb"); got != `"a\nb"` {
 		t.Fatalf("shown %s", got)

@@ -42,7 +42,7 @@ type statusOut struct {
 	Stale     []string       `json:"stale"`
 	Outdated  []outdatedOut  `json:"outdated"`
 	Sessions  []sessionOut   `json:"sessions"`
-	// Unrecorded are copies that no record lists.
+	// Unrecorded are copies, and settings entries with their files, that no record lists.
 	Unrecorded []unrecordedOut `json:"unrecorded,omitempty"`
 }
 
