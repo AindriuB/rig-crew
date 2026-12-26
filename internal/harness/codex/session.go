@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/plan"
@@ -68,6 +70,10 @@ func (*Harness) SessionArgs(p plan.Plan, req harness.ActivationRequest) ([]strin
 	add("shell_environment_policy.set", "{RIG_ACTOR="+tomlString(req.Actor)+",RIG_WORKFLOW="+tomlString(wf)+"}")
 	if off := switchedOff(req, skills, entries); len(off) > 0 {
 		for i, path := range off {
+			// A path that cannot be written would leave its skill on.
+			if !utf8.ValidString(path) {
+				return nil, fmt.Errorf("codex: cannot switch off %s: its path is not valid UTF-8", shown(path))
+			}
 			off[i] = "{path=" + tomlString(path) + ",enabled=false}"
 		}
 		add("skills.config", "["+strings.Join(off, ",")+"]")
@@ -99,17 +105,61 @@ func actorCheck(actor, workflow string) string {
 		"\nIf either is missing or differs, stop and tell the user."
 }
 
-// switchedOff lists the skill files, of those the records place where Codex
-// looks from the session's folder, that the session does not show: skills of
-// other packs, entry skills, and all but the nearest copy of the rest.
+// switchedOff lists the skill files the session does not show: of the copies
+// that are rig-crew's, those a record lists where Codex looks from its folder
+// and those its walk comes to, save what the session uses. view says which.
 func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool) []string {
+	ranks := folderRanks(req)
+	v := newView(req.Above, func(base string) bool {
+		_, ok := rankOf(ranks, base)
+		return ok
+	})
 	copies, nearest := recordedCopies(req)
-	off := map[string]bool{}
 	for _, c := range copies {
-		if !skills[c.name] || entries[c.name] || c.rank > nearest[c.name] {
-			off[c.path] = true
+		if skills[c.name] && !entries[c.name] && c.rank == nearest[c.name] {
+			v.setSession(filepath.Dir(c.path))
 		}
 	}
+
+	var dirs []string
+	for _, l := range v.listed {
+		if l.isSearchedIn {
+			dirs = append(dirs, l.dir)
+		}
+	}
+	folders := append(slices.Clone(req.Folders), harness.Folder{Path: req.Scope.Home, FS: req.HomeFS})
+	for _, at := range folders {
+		found, _ := v.scan(at) // run reports what could not be checked
+		dirs = append(dirs, found...)
+	}
+
+	session := func(c class) bool { return c == classSession }
+	copyOfItsOwn := func(c class) bool { return c != classUsers }
+	off := map[string]bool{}
+	var kept []os.FileInfo // what the session's copies list stays on
+	for _, dir := range dirs {
+		c, recorded, marked := v.packFiles(dir)
+		if c == classSession {
+			kept = append(kept, v.ownFiles(dir, recorded, marked)...)
+			continue
+		}
+		for _, f := range recorded {
+			if !v.below(f, session) {
+				off[f.full] = true
+			}
+		}
+		// A mark claims nothing in a copy below its folder, the session's among them.
+		for _, f := range marked {
+			if !v.below(f, copyOfItsOwn) {
+				off[f.full] = true
+			}
+		}
+	}
+	// Also under a mark that was put in a deeper folder of such a copy.
+	maps.DeleteFunc(off, func(file string, _ bool) bool {
+		info, err := os.Stat(file)
+		return err == nil && sameAs(kept, info)
+	})
 	return slices.Sorted(maps.Keys(off))
 }
 
@@ -122,6 +172,26 @@ func folderRanks(req harness.ActivationRequest) map[string]int {
 	}
 	ranks[filepath.Clean(req.Scope.Home)] = len(req.Folders)
 	return ranks
+}
+
+// rankOf is the rank of the folder base, by any spelling of it, as the home
+// folder may have been given another way when it was recorded.
+func rankOf(ranks map[string]int, base string) (int, bool) {
+	base = filepath.Clean(filepath.FromSlash(base))
+	if r, ok := ranks[base]; ok {
+		return r, true
+	}
+	info, err := os.Stat(base)
+	if err != nil {
+		return 0, false
+	}
+	rank, found := 0, false
+	for dir, r := range ranks {
+		if i, err := os.Stat(dir); err == nil && os.SameFile(i, info) && (!found || r < rank) {
+			rank, found = r, true
+		}
+	}
+	return rank, found
 }
 
 // skillCopy is a recorded skill file in a folder Codex searches.
@@ -137,14 +207,11 @@ func recordedCopies(req harness.ActivationRequest) ([]skillCopy, map[string]int)
 	nearest := map[string]int{}
 	for _, a := range req.Above {
 		for _, f := range a.Files {
-			const dir = "/.agents/skills/"
-			slashed := filepath.ToSlash(f)
-			i := strings.LastIndex(slashed, dir)
-			if i < 0 {
+			base, name, file, ok := recordedPath(f)
+			if !ok {
 				continue
 			}
-			name, file, _ := strings.Cut(slashed[i+len(dir):], "/")
-			rank, searched := ranks[filepath.Clean(filepath.FromSlash(slashed[:i]))]
+			rank, searched := rankOf(ranks, base)
 			if file != skillFile || !searched {
 				continue
 			}
@@ -185,13 +252,13 @@ func (*Harness) StaleCopies(req harness.ActivationRequest) ([]plan.File, error) 
 			continue
 		}
 		var dir string
-		rank, ok := nearest[name]
-		if ok {
+		rank, listed := nearest[name]
+		if listed {
 			i := slices.IndexFunc(copies, func(c skillCopy) bool { return c.name == name && c.rank == rank })
 			dir = filepath.Dir(copies[i].path)
 		} else {
-			var base string
-			if base, rank, ok = nearestHolding(req, brings[name]); !ok {
+			base, r, ok := nearestHolding(req, brings[name])
+			if rank = r; !ok {
 				continue // no pack that has it is active, which the caller refuses
 			}
 			dir = filepath.Join(base, ".agents", "skills", name)
@@ -203,11 +270,17 @@ func (*Harness) StaleCopies(req harness.ActivationRequest) ([]plan.File, error) 
 		// differs reports that the file of this copy is not data; a missing one
 		// differs from any data, and matches nil.
 		differs := func(file string, data []byte) (bool, error) {
-			got, err := fs.ReadFile(fsys, path.Join(".agents", "skills", name, file))
+			at := path.Join(".agents", "skills", name, file)
+			// Stat first: a pipe or an endless file is not read.
+			info, err := fs.Stat(fsys, at)
 			if errors.Is(err, fs.ErrNotExist) {
 				return data != nil, nil
 			}
-			return data == nil || !bytes.Equal(got, data), err
+			if err != nil || data == nil || !info.Mode().IsRegular() || info.Size() != int64(len(data)) {
+				return true, err
+			}
+			got, err := fs.ReadFile(fsys, at)
+			return !bytes.Equal(got, data), err
 		}
 		files := maps.Clone(want)
 		for _, a := range req.Above {
@@ -222,6 +295,8 @@ func (*Harness) StaleCopies(req harness.ActivationRequest) ([]plan.File, error) 
 		}
 		for _, file := range slices.Sorted(maps.Keys(files)) {
 			stale, err := differs(file, files[file])
+			// With no record of the skill it is missing, whatever lies there.
+			stale = stale || !listed && files[file] != nil
 			if err != nil {
 				return nil, fmt.Errorf("codex: skill %q: %w", name, err)
 			}
@@ -243,7 +318,7 @@ func nearestHolding(req harness.ActivationRequest, packs []string) (string, int,
 		if a.Level == levelGlobal {
 			dir = req.Scope.Home
 		}
-		r, searched := ranks[filepath.Clean(dir)]
+		r, searched := rankOf(ranks, dir)
 		holds := slices.ContainsFunc(a.Packs, func(p string) bool { return slices.Contains(packs, p) })
 		if searched && holds && (!found || r < rank) {
 			base, rank, found = dir, r, true

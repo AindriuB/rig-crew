@@ -42,6 +42,8 @@ type statusOut struct {
 	Stale     []string       `json:"stale"`
 	Outdated  []outdatedOut  `json:"outdated"`
 	Sessions  []sessionOut   `json:"sessions"`
+	// Unrecorded are copies that no record lists.
+	Unrecorded []unrecordedOut `json:"unrecorded,omitempty"`
 }
 
 // levelOf describes one activation, with the always-on steering size of its packs.
@@ -119,6 +121,8 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		}
 	}
 	out.Outdated = outdated(ctx, d, home, st, "", nil)
+	var advices []string
+	out.Unrecorded, advices = statusUnrecorded(d, home, project, st, stderr)
 	if *f.json {
 		return printJSON(stdout, out)
 	}
@@ -143,6 +147,12 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	}
 	for _, o := range out.Outdated {
 		fmt.Fprintln(stdout, o)
+	}
+	for _, u := range out.Unrecorded {
+		fmt.Fprintf(stdout, "unrecorded %s  harness %s\n", showText(u.Path), showName(u.Harness))
+	}
+	for _, a := range advices {
+		fmt.Fprintf(stdout, "unrecorded copies are in no rig-crew record; %s\n", a)
 	}
 	for _, s := range out.Sessions {
 		fmt.Fprintf(stdout, "session %s: profiles %s  harness %s; %s, run: %s\n", showName(s.Name), showNames(s.Profiles), showName(s.Harness), sessionNote, showCommand(s.Command, "session name or harness", s.Name))

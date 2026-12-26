@@ -3,6 +3,9 @@ role:
 scope: global
 root: /home/u/.agents
 
+== file /home/u/.agents/skills/discover/.rig-crew-copy
+{"skill":"discover","files":["SKILL.md"]}
+
 == file /home/u/.agents/skills/discover/SKILL.md
 ---
 name: discover
@@ -44,6 +47,9 @@ Fill `problem`, `source` and `audience` on one item.
 This skill sets only `problem`, `source` and `audience`. It does not change
 the item's state.
 
+== file /home/u/.agents/skills/requirements/.rig-crew-copy
+{"skill":"requirements","files":["SKILL.md"]}
+
 == file /home/u/.agents/skills/requirements/SKILL.md
 ---
 name: requirements
@@ -79,6 +85,9 @@ Fill `scope`, `non-goals` and `acceptance` on one item.
 
 This skill sets only `scope`, `non-goals` and `acceptance`. It does not change
 the item's state.
+
+== file /home/u/.agents/skills/rig-crew-product-owner/.rig-crew-copy
+{"skill":"rig-crew-product-owner","files":["SKILL.md"]}
 
 == file /home/u/.agents/skills/rig-crew-product-owner/SKILL.md
 ---

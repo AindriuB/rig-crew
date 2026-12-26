@@ -99,6 +99,11 @@ func skillAt(base, name string) string {
 	return filepath.Join(base, ".agents", "skills", name, "SKILL.md")
 }
 
+// filesAt are the SKILL.md files of a recorded copy, all of which go off.
+func filesAt(base, name string) []string {
+	return []string{skillAt(base, name), filepath.Join(base, ".agents", "skills", name, "refs", "SKILL.md")}
+}
+
 // copies is a recorded activation holding the named skills under base.
 func copies(level, base string, names ...string) harness.Active {
 	a := harness.Active{Level: level}
@@ -106,7 +111,7 @@ func copies(level, base string, names ...string) harness.Active {
 		a.Project = base
 	}
 	for _, n := range names {
-		a.Files = append(a.Files, skillAt(base, n), filepath.Join(base, ".agents", "skills", n, "refs", "SKILL.md"))
+		a.Files = append(a.Files, filesAt(base, n)...)
 	}
 	return a
 }
@@ -138,7 +143,7 @@ func TestCodexSession_Arguments(t *testing.T) {
 	if want := `{RIG_ACTOR="product-owner",RIG_WORKFLOW=` + strconv.Quote(wf) + `}`; env != want {
 		t.Errorf("env %s, want %s", env, want)
 	}
-	if got := off(t, settings); !slices.Equal(got, []string{skillAt(home, "rig-crew-po")}) {
+	if got := off(t, settings); !slices.Equal(got, filesAt(home, "rig-crew-po")) {
 		t.Errorf("off %q", got)
 	}
 
@@ -207,10 +212,10 @@ func TestCodexSession_SkillsSwitchedOff(t *testing.T) {
 		copies("project", filepath.Join(repo, "sibling"), "discover", "ignored"),
 		{Level: "global", Files: []string{filepath.Join(home, "not-a-skill")}},
 	}
-	want := []string{
-		skillAt(home, "other"), skillAt(home, "rig-crew-po"), skillAt(home, "rig-crew-tl"),
-		skillAt(repo, "build"), skillAt(repo, "rig-crew-po"),
-	}
+	want := slices.Concat(
+		filesAt(home, "other"), filesAt(home, "rig-crew-po"), filesAt(home, "rig-crew-tl"),
+		filesAt(repo, "build"), filesAt(repo, "rig-crew-po"),
+	)
 	slices.Sort(want)
 	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, want) {
 		t.Fatalf("off %q, want %q", got, want)
@@ -225,8 +230,8 @@ func TestCodexSession_NearestCopyStays(t *testing.T) {
 		off   []string
 	}{
 		"global only":     {[]harness.Active{global}, nil},
-		"repo and global": {[]harness.Active{global, inRepo}, []string{skillAt(home, "s")}},
-		"all three":       {[]harness.Active{inRepo, global, here}, []string{skillAt(home, "s"), skillAt(repo, "s")}},
+		"repo and global": {[]harness.Active{global, inRepo}, filesAt(home, "s")},
+		"all three":       {[]harness.Active{inRepo, global, here}, slices.Concat(filesAt(home, "s"), filesAt(repo, "s"))},
 	} {
 		req.Above = c.above
 		slices.Sort(c.off)
@@ -237,7 +242,7 @@ func TestCodexSession_NearestCopyStays(t *testing.T) {
 	// The global copy is the farthest even when the walk passes the home folder.
 	req.Folders = []harness.Folder{{Path: proj}, {Path: home}, {Path: repo}}
 	req.Above = []harness.Active{global, inRepo}
-	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, []string{skillAt(home, "s")}) {
+	if got := off(t, sessionArgs(t, req)); !slices.Equal(got, filesAt(home, "s")) {
 		t.Errorf("home in the walk: off %q", got)
 	}
 }
@@ -278,7 +283,7 @@ func TestCodexSession_TOMLText(t *testing.T) {
 	if !ok || !ok2 || decode(t, value) != text {
 		t.Errorf("env %q", env)
 	}
-	if got := off(t, args); !slices.Equal(got, []string{skillAt(home, skill)}) {
+	if got := off(t, args); !slices.Equal(got, filesAt(home, skill)) {
 		t.Errorf("off %q", got)
 	}
 }

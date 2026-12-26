@@ -466,7 +466,8 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 
 	var res install.Result
 	var reports []plan.Report
-	var globalPacks, hints []string
+	var globalPacks, hints, rest []string
+	var advice string
 	recorded := "activation recorded, no files changed"
 	if *cmd.off {
 		recorded = "activation removed, no files changed"
@@ -478,7 +479,43 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if *cmd.session != "" {
 			owner, recorded = "session:"+*cmd.session, "session "+showName(*cmd.session)+" cleared"
 		}
+		base := project
+		if level == install.LevelGlobal {
+			base = home
+		}
+		// A user's folder stops the removal. What no record lists is left, and
+		// listed. Where the record there is unusable, neither is looked for.
+		var before install.State
+		var readErr error
+		look := false
+		if _, ok := h.(unrecordedFinder); ok && *cmd.session == "" {
+			before, readErr = install.ReadState(home, project)
+			look = readErr != nil || !unusableRecord(before, h.Name(), level, base, home)
+			var blocked error
+			switch {
+			case readErr != nil:
+				blocked = usersBlockedUnread(before, h, level, base, home)
+			case look:
+				blocked = usersBlocked(before, h, level, base)
+			}
+			if blocked != nil {
+				return fail(blocked)
+			}
+		}
 		res, err = install.Remove(ctx, home, sd, owner, install.Options{DryRun: *cmd.dryRun})
+		if look && (err == nil || errors.Is(err, install.ErrNotInstalled)) {
+			st := before
+			if !*cmd.dryRun {
+				st, readErr = install.ReadState(home, project)
+			}
+			if readErr != nil {
+				fmt.Fprintf(stderr, "rig-crew use: cannot check for copies that no record lists: %s\n", errText(readErr))
+			} else {
+				var found []plan.Report
+				rest, advice, found = leftBehind(st, h, level, base, owner, res, *cmd.dryRun)
+				printReports(stderr, found)
+			}
+		}
 		if err != nil && !errors.Is(err, install.ErrNotInstalled) {
 			return fail(err)
 		}
@@ -497,6 +534,13 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		}
 		st, err := install.ReadState(home, project)
 		if err != nil {
+			level, base := install.LevelProject, project
+			if project == "" {
+				level, base = install.LevelGlobal, home
+			}
+			if blocked := usersBlockedUnread(st, h, level, base, home); blocked != nil {
+				return fail(blocked)
+			}
 			return fail(err)
 		}
 		var folders []string
@@ -523,6 +567,15 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if err != nil {
 			return fail(err)
 		}
+		base := project
+		if project == "" {
+			base = home
+		}
+		found, err := useBlocked(st, h, level, base, home)
+		printReports(stderr, found)
+		if err != nil {
+			return fail(err)
+		}
 		if res, err = install.Apply(ctx, p, install.Options{DryRun: *cmd.dryRun}); err != nil {
 			return fail(err)
 		}
@@ -542,11 +595,17 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	for _, hint := range hints {
 		fmt.Fprintln(stderr, hint)
 	}
-	if *cmd.json {
-		for _, r := range reports {
-			fmt.Fprintf(stderr, "report %s: %s\n", r.Code, r.Message)
+	// The command's own output follows, and then the exit code is 1.
+	left := func(code int) int {
+		if len(rest) == 0 {
+			return code
 		}
-		return printJSON(stdout, useOut{outputOf(res, plan.Plan{Reports: reports}), refresh})
+		fmt.Fprintln(stderr, "rig-crew use: copies that no rig-crew record lists are still there:"+copyLines(rest, advice))
+		return 1
+	}
+	if *cmd.json {
+		printReports(stderr, reports)
+		return left(printJSON(stdout, useOut{outputOf(res, plan.Plan{Reports: reports}), refresh}))
 	}
 	code := printResult(stdout, stderr, false, res, plan.Plan{Reports: reports})
 	if line := recordOnly(res, recorded); line != "" && !*cmd.dryRun {
@@ -555,5 +614,5 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	for _, o := range refresh {
 		fmt.Fprintln(stderr, o)
 	}
-	return code
+	return left(code)
 }

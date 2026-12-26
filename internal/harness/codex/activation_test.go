@@ -149,7 +149,8 @@ func TestCodexActivation_Levels(t *testing.T) {
 		if !reflect.DeepEqual(p.Activation, wantAct) {
 			t.Errorf("%s: activation %+v", level, p.Activation)
 		}
-		want := []string{"skills/discover/SKILL.md", "skills/rig-crew-po/SKILL.md", "skills/rig-crew-po/agents/openai.yaml"}
+		want := []string{"skills/discover/SKILL.md", "skills/rig-crew-po/SKILL.md", "skills/rig-crew-po/agents/openai.yaml",
+			"skills/discover/.rig-crew-copy", "skills/rig-crew-po/.rig-crew-copy"}
 		if level == "project" {
 			want = append(want, "skills/discover/.gitignore", "skills/rig-crew-po/.gitignore")
 		}
@@ -191,7 +192,7 @@ func TestCodexActivation_RefusesTwoRoles(t *testing.T) {
 func TestCodexActivation_SharedSkill(t *testing.T) {
 	a, b := capability("a", "shared"), capability("b", "shared")
 	got := activation(t, request(t, "global", []model.Pack{capA, capB}, a, b))
-	if len(got.Files) != 1 || len(got.OwnDirs) != 1 {
+	if len(got.Files) != 2 || len(got.OwnDirs) != 1 {
 		t.Fatalf("files %v dirs %v", got.Files, got.OwnDirs)
 	}
 	for _, files := range []map[string]string{skillMD("other"), {"SKILL.md": "shared", "more.md": "m"}} {
@@ -205,7 +206,8 @@ func TestCodexActivation_ReadsTheInstalledPack(t *testing.T) {
 	pack := capability("a", "x")
 	pack.skills["x"] = map[string]string{"SKILL.md": "installed text", "ref/more.md": "more"}
 	req := request(t, "global", []model.Pack{capA}, pack)
-	want := map[string]string{"skills/x/SKILL.md": "installed text", "skills/x/ref/more.md": "more"}
+	want := map[string]string{"skills/x/SKILL.md": "installed text", "skills/x/ref/more.md": "more",
+		"skills/x/.rig-crew-copy": `{"skill":"x","files":["SKILL.md"]}` + "\n"}
 	if got := files(t, activation(t, req)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("files %v", got)
 	}
