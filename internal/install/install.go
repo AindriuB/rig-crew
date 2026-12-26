@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -41,6 +42,7 @@ type Options struct {
 	beforeWrite   func(path string) error // test seam: may fail a write
 
 	afterManifestRead func() // test seam: runs after the scope manifest is read, before the snapshot
+	noExecBit         bool   // test seam: the system has no execute bit, as on Windows
 }
 
 type Action struct {
@@ -446,7 +448,7 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 		j.wfDirs = append(j.wfDirs, filepath.Dir(w.Path))
 	}
 	j.targets = ts
-	j.compute = func(s snapshot) (*outcome, error) { return computeApply(p, root, mp, mv, s) }
+	j.compute = func(s snapshot) (*outcome, error) { return computeApply(p, root, mp, mv, s, opts.noExecBit) }
 	return run(ctx, j, opts)
 }
 
@@ -726,7 +728,7 @@ func hasFileUnder(r *roleRec, root, d string) bool {
 	return slices.ContainsFunc(sortedKeys(r.Files), func(rel string) bool { return strings.HasPrefix(rel, prefix) })
 }
 
-func computeApply(p plan.Plan, root, mpath string, mv *takeover, snap snapshot) (*outcome, error) {
+func computeApply(p plan.Plan, root, mpath string, mv *takeover, snap snapshot, noExecBit bool) (*outcome, error) {
 	v2 := p.StateDir != ""
 	role := p.Role
 	if v2 {
@@ -778,18 +780,23 @@ func computeApply(p plan.Plan, root, mpath string, mv *takeover, snap snapshot) 
 		}
 	}
 	inPlan := map[string]bool{}
+	execBits := !noExecBit && runtime.GOOS != "windows"
 	for _, f := range p.Files {
 		rel := relSlash(root, f.Path)
 		inPlan[rel] = true
 		cur := c.get(f.Path)
 		ownHash, own := old.Files[rel]
 		others := owners(man, role, rel)
+		// The bit is only ever added; the record holds the content alone.
+		addBit := f.Executable && execBits && (!cur.exists || cur.mode&0o100 == 0)
 		var kind string
 		switch {
 		case !cur.exists:
 			kind = KindCreate
 		case own && hashHex(cur.data) != ownHash:
 			c.conflict(f.Path, "modified since rig-crew wrote it")
+		case bytesEq(cur.data, f.Data) && own && addBit:
+			kind = KindUpdate
 		case bytesEq(cur.data, f.Data) && own:
 			kind = KindUnchanged
 		case bytesEq(cur.data, f.Data):
@@ -806,8 +813,8 @@ func computeApply(p plan.Plan, root, mpath string, mv *takeover, snap snapshot) 
 		}
 		nr.Files[rel] = hashHex(f.Data)
 		c.act(f.Path, kind)
-		if kind == KindCreate || kind == KindUpdate {
-			out.ops = append(out.ops, op{path: f.Path, data: f.Data})
+		if kind == KindCreate || kind == KindUpdate || (kind == KindAdopt && addBit) {
+			out.ops = append(out.ops, op{path: f.Path, data: f.Data, exec: addBit})
 		}
 	}
 	first := len(out.ops)

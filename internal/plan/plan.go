@@ -50,6 +50,8 @@ type Activation struct {
 type File struct {
 	Path string // absolute, under Root
 	Data []byte
+	// Executable asks for the execute bit, where the system has one.
+	Executable bool
 }
 
 // JSONMerge adds entries to a shared JSON settings file.

@@ -79,8 +79,9 @@ type Prompt struct {
 
 // File is one file of a skill; Path is slash-separated, relative to the skill folder.
 type File struct {
-	Path string
-	Data []byte
+	Path       string
+	Data       []byte
+	Executable bool // the owner's execute bit in the source
 }
 
 // Skill is a skill folder; Files are sorted by Path and include SKILL.md.

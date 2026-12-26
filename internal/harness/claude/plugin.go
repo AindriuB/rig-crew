@@ -130,6 +130,7 @@ func (h *Harness) RenderPack(c *catalog.Catalog, req harness.PackRequest) (plan.
 		}
 		for _, f := range sk.Files {
 			add(plugin, "skills/"+name+"/"+f.Path, f.Data)
+			p.Files[len(p.Files)-1].Executable = f.Executable
 		}
 	}
 	for _, st := range pack.Steering {
