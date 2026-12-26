@@ -31,6 +31,10 @@ rig-crew uninstall --role product-owner --harness codex --project /path/to/produ
 rig-crew uninstall --role tech-lead --harness codex --project /path/to/tech
 ```
 
+Run only the line for a worktree that has the older role, because the other line
+exits 1; `use` prints the exact command to run, also for a role that was
+installed with `--global`.
+
 Open `codex` in each worktree. It gets the role when you name the entry skill:
 `$rig-crew-product-owner` or `$rig-crew-tech-lead`. Each skill sets its Rig
 environment per command; it does not change the default workflow in the
