@@ -146,7 +146,19 @@ func unplaced(a install.ActivationState, home string) error {
 	} else if a.Home != "" && a.Home != home {
 		return ownLines(fmt.Sprintf("the files of the activation made globally were recorded under a different home path, so rig-crew cannot switch its skills off\nthat home is %s\nrun with the home folder that use ran with", showText(a.Home)))
 	}
-	return ownLines(fmt.Sprintf("some files rig-crew recorded for the activation %s lie outside %s, so it cannot switch off its skills", which, showText(folder)))
+	text := fmt.Sprintf("some files rig-crew recorded for the activation %s lie outside %s, so it cannot switch off its skills", which, showText(folder))
+	if a.Moved {
+		// The profiles are the record's, so each is quoted for the shell.
+		profiles := make([]string, len(a.Profiles))
+		for i, p := range a.Profiles {
+			profiles[i] = quoteArg(p)
+		}
+		use := "rig-crew use " + strings.Join(profiles, ",") + " --project " + quoteArg(a.Project) + harnessFlag(a.Harness)
+		text += fmt.Sprintf("\nthe folder was moved from %s\nto take its record over, run: %s\nor to switch it off, run: %s", showText(a.RecordedFor),
+			showCommand(use, "project path or profile name", a.Project),
+			showCommand(offCommand(install.LevelProject, a.Project, a.Harness), "project path", a.Project))
+	}
+	return ownLines(text)
 }
 
 // dryUse is the plan of use at the level of a with profiles, if use would accept it.

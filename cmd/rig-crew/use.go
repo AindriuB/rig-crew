@@ -217,6 +217,7 @@ func (a activator) denyReports(levels []install.ActivationState, set activate.Se
 // command itself sets to usedPacks, or removes.
 func outdated(ctx context.Context, d deps, home string, st install.State, used string, usedPacks []string) []outdatedOut {
 	out := []outdatedOut{}
+	st = st.TakenOver()
 	c, loadErr := loadCatalog(d, home, "")
 	globals := map[string][]string{} // packs by harness
 	for _, a := range activations(st) {
@@ -242,8 +243,16 @@ func outdated(ctx context.Context, d deps, home string, st install.State, used s
 			continue
 		}
 		changed, err := false, loadErr
-		if err == nil {
+		switch {
+		case a.Unchecked != nil:
+			err = a.Unchecked
+		case a.Unusable:
+			err = fmt.Errorf("the record %s was made for another folder or home; rig-crew use there tells what to clear",
+				filepath.Join(a.Project, ownState, "manifest.json"))
+		case err == nil:
+			// A moved project's record is to be written whatever else is.
 			changed, err = wouldChange(ctx, d, c, home, st, a, off)
+			changed = changed || a.Moved
 		}
 		o := outdatedOut{Level: a.Level, Project: a.Project, Profiles: a.Profiles}
 		switch {
@@ -358,7 +367,13 @@ func projectDir(name, arg, home string, stderr io.Writer) (string, bool) {
 func recordedAs(dir, home string) string {
 	st, err := install.ReadState(home, "")
 	if err != nil {
-		return dir // the command's own read reports it
+		// The command's own read reports it. The listed spelling still counts.
+		for _, p := range listedProjects(home) {
+			if sameDir(p, dir) {
+				return p
+			}
+		}
+		return dir
 	}
 	return spelledIn(st, dir)
 }
@@ -464,6 +479,13 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		}
 	}
 
+	// Before the other checks, which would read the record as if it were of here.
+	if project != "" {
+		if err := byHand(d, h, home, project, stderr); err != nil {
+			return fail(err)
+		}
+	}
+
 	var res install.Result
 	var reports []plan.Report
 	var globalPacks, hints []string
@@ -492,6 +514,7 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		look := false
 		if finds && *cmd.session == "" {
 			before, readErr = install.ReadState(home, project)
+			before = before.TakenOver()
 			look = readErr != nil || !unusableRecord(before, h.Name(), level, base, home)
 			var blocked error
 			switch {
@@ -509,6 +532,7 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 			st := before
 			if !*cmd.dryRun {
 				st, readErr = install.ReadState(home, project)
+				st = st.TakenOver()
 			}
 			if readErr != nil {
 				fmt.Fprintf(stderr, "rig-crew use: cannot check for %s that no record lists: %s\n", finder.what(), errText(readErr))
@@ -535,6 +559,7 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 			return fail(err)
 		}
 		st, err := install.ReadState(home, project)
+		st = st.TakenOver()
 		if err != nil {
 			level, base := install.LevelProject, project
 			if project == "" {

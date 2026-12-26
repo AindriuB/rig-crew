@@ -190,20 +190,78 @@ func usersBlocked(st install.State, h harness.Harness, level, base string) error
 func usersBlockedUnread(st install.State, h harness.Harness, level, base, home string) error {
 	// st holds the global records already, if they can be read at all.
 	if level == install.LevelProject {
-		// Read as a home's, its records come back even if a listed one fails.
-		own, _ := install.ReadState(base, "")
-		for _, a := range own.Activations {
-			// The others are of projects that this manifest lists.
-			if a.Scope == "global" {
-				a.Scope, a.Project = "project", base
-				st.Activations = append(st.Activations, a)
-			}
-		}
+		// Its file alone, so that nothing it names is opened.
+		own := install.State{Activations: install.ReadProject(home, base).Records}.TakenOver()
+		st.Activations = append(st.Activations, own.Activations...)
 	}
 	if unusableRecord(st, h.Name(), level, base, home) {
 		return nil
 	}
 	return usersBlocked(st, h, level, base)
+}
+
+// byHand is the refusal of use and use --off in a project whose record of h
+// names another folder or home and is no proven move, or whose file cannot be
+// read as a record. It says how to clear that by hand.
+func byHand(d deps, h harness.Harness, home, project string, stderr io.Writer) error {
+	f := install.ReadProject(home, project)
+	recordOf := func(h harness.Harness) *install.ActivationState {
+		i := slices.IndexFunc(f.Records, func(a install.ActivationState) bool { return a.Owner == h.ActivationOwner(install.LevelProject) })
+		if i < 0 {
+			return nil
+		}
+		return &f.Records[i]
+	}
+	why := "it is not a record that rig-crew can read"
+	if !f.Invalid {
+		mine := recordOf(h)
+		switch {
+		case mine == nil || !mine.Unusable || f.NoList:
+			return nil
+		case mine.Unchecked != nil:
+			return mine.Unchecked
+		case mine.Home != "" && mine.Home != home:
+			why = "it was made under another home, " + showText(mine.Home)
+		default:
+			why = "it was made for " + showText(mine.RecordedFor) + ", not for this folder, and that is not shown to be a move: " +
+				"only a folder on your list that has no record any more counts as moved"
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "the record %s cannot be used: %s\nnothing is changed. To clear it by hand, in this order:", showText(f.Path), why)
+	// Another harness's sound record would be orphaned by moving the file.
+	var removed []install.ActivationState
+	for _, name := range d.Registry.Names() {
+		other, err := d.Registry.Lookup(name)
+		if err != nil || name == h.Name() || f.Invalid {
+			continue
+		}
+		if a := recordOf(other); a != nil && !a.Unusable && a.Level == install.LevelProject {
+			removed = append(removed, *a)
+			fmt.Fprintf(&b, "\nswitch %s off first, run: %s", showName(name),
+				showCommand(offCommand(install.LevelProject, project, name), "project path or harness", project))
+		}
+	}
+	fmt.Fprintf(&b, "\nmove the record file out of the project: %s", showText(f.Path))
+	// What no record will then list, with what was just removed still counted.
+	st := install.State{Activations: removed}.TakenOver()
+	for _, name := range d.Registry.Names() {
+		other, err := d.Registry.Lookup(name)
+		if err != nil {
+			continue
+		}
+		l, ok := lookerOf(other)
+		if !ok {
+			continue
+		}
+		items, advice, reports := l.look(harness.Folder{Path: project, FS: os.DirFS(project)}, false, usableRecords(st, name), nil, nil)
+		printReports(stderr, reports)
+		if len(items) > 0 {
+			fmt.Fprintf(&b, "\nthen see to these %s, which no record will list:%s", l.what(), itemLines(items, advice))
+		}
+	}
+	b.WriteString("\nthen run the command again")
+	return ownLines(b.String())
 }
 
 // useBlocked is the refusal of use at a level where there is a user's folder in

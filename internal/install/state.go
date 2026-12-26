@@ -272,6 +272,8 @@ func namedFolder(r *roleRec, sd string) string {
 type ProjectFile struct {
 	Path    string
 	Invalid bool // not JSON, or it holds a null record
+	// NoList is set when the global list cannot be read, so no move is proven.
+	NoList bool
 	// Records are all its records, those of no activation too.
 	Records []ActivationState
 }
@@ -305,13 +307,15 @@ func ReadProject(home, dir string) ProjectFile {
 		return f
 	}
 	gdir := filepath.Join(home, stateDir)
-	g, err := readManifestAt(v2ManifestPath(gdir), gdir, true)
-	if err != nil {
-		return f // the command's own read reports it
+	var listed []string
+	if g, err := readManifestAt(v2ManifestPath(gdir), gdir, true); err != nil {
+		f.NoList = true // the command's own read reports it
+	} else {
+		listed = g.projects
 	}
 	for _, name := range sortedKeys(m.Roles) {
 		if name != userOwner {
-			f.Records = append(f.Records, activationState(name, m.Roles[name], sd, home, "project", dir, g.projects))
+			f.Records = append(f.Records, activationState(name, m.Roles[name], sd, home, "project", dir, listed))
 		}
 	}
 	return f
