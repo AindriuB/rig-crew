@@ -167,8 +167,9 @@ adapter targets V3 and records the engine in the manifest.
   workflow manifest in `~/.rig/workflows/` records which scopes reference it;
   it is overwritten only when unmodified and removed when the last one
   uninstalls. `use` and `run` also refuse to replace it with other content
-  while another activation uses it, and name each one with its `use --off`
-  command. The only user may update it.
+  while something else uses it. They name each user, with the `use --off` or
+  `uninstall` command that frees it where they know one. An activation may
+  update the file when nothing else uses it.
 - **Minimum rig.** `install` checks `rig version`: 0.5.0 for `solo` and the
   developer and tester roles; 0.6.0 for `team` and the product-owner and
   scrum-master roles.
