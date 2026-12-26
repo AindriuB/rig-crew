@@ -82,16 +82,19 @@ rig-crew use --off --project /path/to/product --harness codex
 rig-crew use --off --project /path/to/tech --harness codex
 ```
 
-Run `use --off` in a project before you move or rename its folder, and before
-`git clean` there, then run `use` again afterwards. `git clean` removes
-`rig-crew`'s record and leaves the skill copies, which Git ignores.
+After you move or rename a project folder, run `use` in the new place, or
+`use --off` there. `rig-crew` takes the record over when your own list of
+projects has the old folder and no record is left in it. Otherwise, as for a
+copy of a project that still has its record, both commands change nothing and
+say what to clear by hand.
 
-If you forgot, `run` switches off the copies that no record it reads lists and
-names the folder they are in, or stops and says why. After `git clean`, `use`
+Run `use --off` in a project before `git clean` there, then run `use` again
+afterwards. `git clean` removes `rig-crew`'s record and leaves the skill copies,
+which Git ignores. If you forgot, `run` switches off the copies that no record
+it reads lists and names the folder they are in, or stops and says why. `use`
 and `use --off` there list those copies and exit 1: move each listed folder out
 of `.agents/skills`, or delete it if nothing of yours is in it, then run `use`
-again. In a folder that was moved or renamed, the record still names the old
-place, so `use` and `use --off` can fail there on the record itself.
+again.
 
 ## One support ticket
 
