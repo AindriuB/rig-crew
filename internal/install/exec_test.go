@@ -39,14 +39,26 @@ func (e env) mode(rel string, want os.FileMode) {
 	}
 }
 
-// run applies p, checks the kind of its first action and that a second run has
-// nothing to change.
+// runKind applies p, checks the kind of its first action and that a second run
+// has nothing to change.
 func (e env) runKind(p plan.Plan, kind string) {
 	e.t.Helper()
-	if r := e.apply(p); r.Actions[0].Kind != kind {
+	e.runKindWith(Options{}, p, kind)
+}
+
+func (e env) runKindWith(opts Options, p plan.Plan, kind string) {
+	e.t.Helper()
+	apply := func() Result {
+		r, err := Apply(context.Background(), p, opts)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		return r
+	}
+	if r := apply(); r.Actions[0].Kind != kind {
 		e.t.Errorf("kind %q, want %q", r.Actions[0].Kind, kind)
 	}
-	if r := e.apply(p); r.Changed || r.Actions[0].Kind != KindUnchanged {
+	if r := apply(); r.Changed || r.Actions[0].Kind != KindUnchanged {
 		e.t.Errorf("second run: %+v", r)
 	}
 }
@@ -154,12 +166,11 @@ func TestApply_ExecutableBit(t *testing.T) {
 		}
 	})
 	t.Run("a system with no bit ignores the plan", func(t *testing.T) {
-		defer func(had bool) { execBits = had }(execBits)
-		execBits = false
+		none := Options{noExecBit: true}
 		e := newEnv(t)
-		e.runKind(e.execPlan("a", "one", true), KindCreate)
+		e.runKindWith(none, e.execPlan("a", "one", true), KindCreate)
 		e.mode(f, 0o644)
-		e.runKind(e.execPlan("a", "two", true), KindUpdate)
+		e.runKindWith(none, e.execPlan("a", "two", true), KindUpdate)
 		e.mode(f, 0o644)
 	})
 }

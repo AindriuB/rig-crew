@@ -8,14 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
 )
-
-// execBits reports that files here have an execute bit; a test turns it off.
-var execBits = runtime.GOOS != "windows"
 
 type fstate struct {
 	exists bool
