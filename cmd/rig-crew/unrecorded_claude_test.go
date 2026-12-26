@@ -418,6 +418,42 @@ func TestUnrecordedClaude_UseAndOff(t *testing.T) {
 				t.Fatalf("own settings lost: %+v", s)
 			}
 		})
+		t.Run("doing what use says, "+name, func(t *testing.T) {
+			e := claudeEnv(t)
+			base := e.proj
+			if name == "home" {
+				base = e.home
+			}
+			e.unrecord(t, "lead", base)
+			obey(t, e.useRefused(t, "owner", base))
+			e.recovered(t, base)
+		})
+		for _, way := range []string{"use", "use --off"} {
+			t.Run("the record there lacks the pack, "+way+", "+name, func(t *testing.T) {
+				e := claudeEnv(t)
+				base := e.proj
+				if name == "home" {
+					base = e.home
+				}
+				e.use(t, "lead", base)
+				e.editSettings(t, base, func(m map[string]any) { object(m, "enabledPlugins")[plugin("owner")] = true })
+				var out string
+				if way == "use" {
+					out = e.useRefused(t, "other", base)
+				} else {
+					var code int
+					if code, out = e.offBoth(t, base); code != 1 {
+						t.Fatalf("code=%d out=%q", code, out)
+					}
+				}
+				if !slices.Contains(claudeItems(out)[e.settings(base)], "enabledPlugins: "+plugin("owner")) ||
+					slices.Contains(claudeItems(out)[e.settings(base)], "enabledPlugins: "+plugin("lead")) {
+					t.Fatalf("listed %q", out)
+				}
+				obey(t, out)
+				e.recovered(t, base)
+			})
+		}
 		t.Run("an entry that was taken over, "+name, func(t *testing.T) {
 			e := claudeEnv(t)
 			base := e.proj
@@ -559,7 +595,9 @@ func TestUnrecordedClaude_Status(t *testing.T) {
 	if n := len(e.status(t, "--project", t.TempDir()).Unrecorded); n != 2 {
 		t.Fatalf("%d items", n)
 	}
-	// A list that names the home folder adds no second look, as a project.
+	// A list that names the home folder adds no second look, as a project, and
+	// the home folder's local settings are no place.
+	writeFile(t, filepath.Join(e.home, ".claude", "settings.local.json"), readFile(t, e.settings(e.proj)))
 	editGlobalList(t, e, e.home, e.proj)
 	if n := len(e.status(t).Unrecorded); n != 4 {
 		t.Fatalf("%d items", n)

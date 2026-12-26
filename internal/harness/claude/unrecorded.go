@@ -215,9 +215,6 @@ func readSettings(fsys fs.FS, name string) ([]byte, string) {
 	if len(data) > maxSettings {
 		return nil, "it is larger than 1 MiB"
 	}
-	if data == nil {
-		data = []byte{} // there, and empty
-	}
 	return data, ""
 }
 
