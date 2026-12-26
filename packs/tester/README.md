@@ -11,13 +11,16 @@ pull request, not from a task's stored state.
 ## Install
 
 ```
-rig-crew install --role tester --harness <harness> --workflow solo --project <dir>
-rig-crew install --role tester --harness <harness> --workflow solo --global
+rig-crew install tester
+rig-crew use tester --project <dir>
 ```
 
-Use exactly one of `--project` and `--global`. Add `--dry-run` first: it lists
-the files, settings and workflow the install would write, and writes nothing. It
-needs rig 0.5.0 or later.
+`install` puts the pack in your home folder. `use` switches it on, for one
+project with `--project <dir>` or for your account with `--global`. Add
+`--dry-run` to see what either would do without writing. To have it for one
+session only, run `rig-crew run --profile tester -- claude` after `install`.
+The pack needs rig 0.6.0 or later. It lists agents, so it works in Claude Code
+and not yet in Codex.
 
 ## A day with rig
 
