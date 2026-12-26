@@ -1,0 +1,5 @@
+{
+  "name": "codexcheck",
+  "description": "Check by hand what a real Codex loads.",
+  "steering": [{ "file": "steering.md", "load": "always" }]
+}
