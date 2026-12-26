@@ -9,15 +9,20 @@ search.
 
 ## What rig-crew is
 
-One repository holding a common pool of agent prompts and skills, one thin
-folder per human role (product owner, scrum master, developer, tester), rig
-workflow files, and a Go installer that renders a chosen role for a chosen AI
-harness at a chosen scope:
+One repository holding a common pool of agent prompts and skills, packs for
+four roles (developer, tester, product-owner and tech-lead) and the
+`planning-core` capability pack, profiles, rig workflow files, and a Go
+installer that installs packs once in the home folder and switches them on for a
+chosen AI harness:
 
 ```
-rig-crew install --role developer --harness claude --workflow team --project .
-rig-crew install --role tester    --harness claude --workflow solo --global
+rig-crew install developer tester
+rig-crew use developer --project .
+rig-crew run --profile tester -- claude
+rig-crew install --role developer --harness claude --workflow solo --project .
 ```
+
+The last line is the older one-step form, kept for one role at a time.
 
 It depends on `rig` as an external tool on `PATH`. It does not import rig's
 code and does not change it.
@@ -27,18 +32,19 @@ code and does not change it.
 ```
 pool/prompts/<agent>.md               an agent's prompt, shared by every harness
 pool/skills/<name>/SKILL.md           procedures and slash commands alike
-roles/<role>/role.json                agents, skills, actor, rig allow/deny, other read-only commands
-roles/<role>/RULES.md, README.md
-workflows/<name>.json                 rig workflow files (team, solo)
+packs/<pack>/pack.json                actor, agents, skills, steering, workflows, requires, rig allow/deny, other read-only commands
+packs/<pack>/                         the steering files it names, README.md, skills/<name>/SKILL.md
+profiles/<name>.json                  a named list of packs and, optionally, a workflow
+workflows/<name>.json                 rig workflow files (solo, team-handoff)
 harnesses/<h>/agents/<agent>.*        native agent definition for that harness
 harnesses/<h>/models.json             fast/strong -> that harness's model IDs
-schema/                               role.schema.json
+schema/                               pack.schema.json, profile.schema.json
 ```
 
-**Neutral only where rig-crew owns the concept.** A role's choice of agents
+**Neutral only where rig-crew owns the concept.** A pack's choice of agents
 and skills, its actor, its rig allow/deny, the other read-only commands its
 agents may run (forge search, for example) and its workflows are neutral, in
-`role.json`, because rig-crew defines them. An agent's definition is not:
+`pack.json`, because rig-crew defines them. An agent's definition is not:
 tools, permissions, hooks, delegation and model fields are written natively
 per harness, beside a shared Markdown prompt. kiro-kit tried a neutral agent
 model with a compiler and abandoned it for this split. A drift test keeps each
@@ -48,21 +54,52 @@ agent's name, description, prompt and skills the same across harnesses.
 commands into skills, Codex has deprecated custom prompts in their favour, and
 all three harnesses read `SKILL.md` folders. There is no `commands/` folder.
 
-Roles, workflows, prompts and skills are found by listing folders. Adding one is a
-folder, not code. `--from DIR` overlays a local folder with the same layout,
-so a team adds its own without forking. A harness is a folder plus one Go
-adapter registered by name; that is the only extension that needs code.
+Packs, profiles, workflows, prompts and skills are found by listing folders.
+Adding one is a folder, not code. `--from DIR` on `list`, `install`, `render`
+and `uninstall` overlays a local folder with the same layout, so a team adds its
+own without forking. `use` and `run` take no `--from`. A user adds one pack with
+`rig-crew pack add <dir>`, which copies it to `~/.rig-crew/packs/`, and a
+profile with `rig-crew profile new`. A harness is one Go adapter registered by
+name, with a `harnesses/<h>/` folder where it needs one; that is the only
+extension that needs code.
+
+## Packs and profiles
+
+- A **pack** is a `pack.json` with the steering, skills and agents it brings. A
+  **role pack** has an `actor`, a `minRig` and the workflows it works under. A
+  **capability pack** has no actor and no workflows. `requires` names
+  capability packs that come with a pack.
+- A **profile** is a named list of packs, and may name a workflow. The catalog
+  ships `developer`, `tester`, `product-owner` and `tech-lead`. A user's own are
+  in `~/.rig-crew/profiles/`.
+- **Install** writes a pack once, in the home folder, switched off.
+  **Activation** switches on the installed packs of one or more profiles, and
+  never rewrites them. Removing an activation (`use --off`) and
+  removing a pack (`uninstall`) are separate.
+- **Activation levels**, most specific first: a session
+  (`rig-crew run --profile x -- <cmd>`), a project
+  (`rig-crew use x --project DIR`) and the user default
+  (`rig-crew use x --global`). A project's or session's profile replaces the
+  packs of a wider level, as far as the harness can switch them off.
+
+A set of profiles is the union of their packs and of what those require. It has
+one workflow: the one a profile names, else the only one the role packs share.
+With one role pack, `RIG_ACTOR` is its actor. With none or several there is no
+single actor: a global activation leaves the variable unset, and a project or
+session writes it empty, so a wider level's actor does not apply. The same
+holds for `RIG_WORKFLOW` with no workflow. Codex allows one role pack per set.
 
 ## Components
 
 | Package | Owns |
 |---|---|
-| `crew` (repo root, `embed.go`) | the `embed.FS` over `pool/ roles/ workflows/ harnesses/ schema/`. It sits at the root because `go:embed` cannot reach a parent directory. |
+| `crew` (repo root, `embed.go`) | the `embed.FS` over `pool/ packs/ profiles/ workflows/ harnesses/ schema/`. It sits at the root because `go:embed` cannot reach a parent directory. |
 | `cmd/rig-crew` | commands: flag parsing, policy, text and `--json` output, exit codes |
-| `internal/catalog` | loads the content from an `fs.FS` (embedded, overlaid by `--from`), strictly: unknown fields, and a role naming an agent or skill that does not exist, are load errors |
-| `internal/model` | neutral types: `Role`, `Skill`, `Prompt`, `Workflow` |
+| `internal/catalog` | loads the content from an `fs.FS` (embedded, overlaid by `--from`), strictly: unknown fields, and a pack or profile naming something that does not exist, are load errors. It also reads the user's packs and profiles |
+| `internal/model` | neutral types: `Pack`, `Profile`, `Skill`, `Prompt`, `Workflow` |
+| `internal/activate` | composes profiles into one pack set and refuses a set that cannot be switched on |
 | `internal/plan` | the `Plan` type a harness returns and install applies |
-| `internal/harness` | port: `Harness` turns (catalog, role, scope) into a `Plan`; it reads its own `harnesses/<h>/` folder |
+| `internal/harness` | port: `Harness` turns a pack install, a registration, an activation or an `install --role` into a `Plan`; an adapter reads its own `harnesses/<h>/` folder |
 | `internal/harness/claude` | adapter, v1 |
 | `internal/harness/codex` | adapter for the Codex CLI, for packs without agents |
 | `internal/harness/fake` | adapter for tests |
@@ -72,39 +109,63 @@ adapter registered by name; that is the only extension that needs code.
 ## How they talk
 
 ```
-catalog ──> harness.Render(role, scope) ──> Plan ──> install.Apply
-                                                       │
-                                     --dry-run prints it and stops
+catalog ──> harness.Render* ──> Plan ──> install.Apply
+                                              │
+                            --dry-run prints it and stops
 ```
 
 - **Render is pure.** It reads the catalog and returns a `Plan`: files to own,
   entries to merge into shared files, environment, and *reports* (anything the
   harness cannot express, such as a rig deny it cannot enforce). It never
-  writes. When it renders an activation, an adapter may look at the real disk
-  to compare paths, following links. Golden tests run on it per role × harness.
+  writes. When it renders an activation, an adapter may also read the installed
+  packs and the harness's config files, and look at the real disk to compare
+  paths, following links. Golden tests run on it per pack and profile.
 - **Install is the only writer.** It compares the plan with the manifest and
   the disk, stops on conflict, then writes.
 
 ## Scopes
 
-Borrowed from kiro-kit's installer: exactly one of `--global` or
-`--project DIR`, on `install` and `uninstall` alike.
+Packs install only in the home folder. `rig-crew install <pack>` needs no
+scope flag and accepts `--global`. With `--project` it exits 2 and points to
+`rig-crew use <profile> --project DIR`. The reason is that Claude Code's folder
+trust does not cover a plugin registered in the user settings, so a repository
+must not be able to add files to one.
+
+Where a pack is installed is separate from the level it is activated at. `use`
+takes exactly one of `--global` or `--project DIR`, and `run` activates for one
+session.
+
+- A pack's denies are written only at the activation level. They therefore
+  apply machine-wide only for a global activation.
+- `use` and `run` refuse a set in which one pack's deny overlaps another pack's
+  allow by whole-word prefix, the rule the drift test applies to the shipped
+  packs.
+- Claude Code combines `permissions.deny` from every level and checks deny
+  before allow, so a wider level's deny still wins over a narrower level's
+  allow. `use --project` and `run` report it and carry on. `env` keys such as
+  `RIG_ACTOR` come from the most specific level.
+
+`install --role` is different. Borrowed from kiro-kit's installer, it takes
+exactly one of `--global` or `--project DIR`, as `uninstall --role` does, and
+writes the role's files in that folder.
 
 - The two scopes are independent as to files. Installing or removing one never
   touches the other. Where a harness lets a project definition shadow a global
   one of the same name, that is the harness's rule, not ours. Settings are not
-  independent at run time: Claude Code combines `permissions.deny` from user
-  and project settings and checks deny before allow at any scope, so a role's
-  `rig.deny` from a `--global` install applies in every project, while one
-  from a `--project` install applies only inside that project. `env` keys
-  such as `RIG_ACTOR` come from the most specific scope.
+  independent at run time: a role's `rig.deny` from a `--global` install applies
+  in every project, while one from a `--project` install applies only inside
+  that project.
 - Both scopes use the same relative layout inside the harness's directory,
   where the harness allows it.
 
-Where a role lands (surveyed 2026-11-25 from each harness's current docs;
-recheck when an adapter is planned, as these formats move quickly):
+Where each piece lands. The Claude Code column is `install --role`; a pack's
+agents and skills go into its plugin instead (next section). The Codex column is
+the pack commands, and `install --role` writes a role's skills and entry skill
+to `.agents/skills/` in its folder. The Kiro column is a design that is not
+built. Surveyed 2026-11-25 from each harness's docs; recheck when an adapter is
+planned, as these formats move quickly:
 
-| Piece | Claude Code (v1) | Kiro (next) | Codex |
+| Piece | Claude Code | Kiro (designed, not built) | Codex |
 |---|---|---|---|
 | Agents | `{~,.}/.claude/agents/<n>.md`, YAML front matter; project shadows global | `{~,.}/.kiro/agents/<n>.json`; project shadows global | none yet; a pack with agents is refused |
 | Rules | `{~,.}/.claude/rules/rig-crew-<role>.md`, owned whole | `{~,.}/.kiro/steering/rig-crew-<role>.md`, owned whole | the role's entry skill, `rig-crew-<role>`; `run` passes the always-on steering as `developer_instructions` |
@@ -115,17 +176,103 @@ recheck when an adapter is planned, as these formats move quickly):
 Claude Code settings go to `~/.claude/settings.json` at `--global` and to
 `.claude/settings.local.json` at `--project`: `RIG_WORKFLOW` is an absolute
 path on one machine, and a role belongs to one person, so neither belongs in a
-committed file. Kiro custom agents see no steering or skills unless their
-`resources` list them, so the Kiro adapter adds those entries. Kiro has two
+committed file.
+
+## Harness rendering
+
+### Claude Code
+
+Each installed pack is one plugin in its own local marketplace,
+`rig-crew-<pack>`, under `~/.rig-crew/claude/<pack>/`. The plugin holds the
+pack's agents and skills. `install` adds the marketplace to
+`extraKnownMarketplaces` in `~/.claude/settings.json` and enables nothing;
+`uninstall` removes it. rig-crew runs no `claude plugin` command.
+
+Activation writes `enabledPlugins`, `permissions` and `env`, to
+`~/.claude/settings.json` for the user default and to
+`.claude/settings.local.json` for a project. A project or session also writes
+`false` for each pack of a wider level that its own set lacks. That switches off
+the plugin, but not the permissions or user-level `paths` rules of the wider
+level, and `use` and `run` report that.
+
+Steering is delivered by its load mode:
+
+- `always`: a SessionStart hook in the plugin prints it. Above 10,000 characters
+  Claude Code passes on only a file path and a preview, and `install` reports
+  that. The hook was checked on macOS; Windows is untested.
+- `paths`: the plugin holds it as a skill, and a global or project activation
+  also writes a rules file with `paths:` front matter. A project's are in
+  `.claude/rules/rig-crew/`, which ignores itself with a `.gitignore` of `*`.
+  The user's are `~/.claude/rules/rig-crew-<pack>-<file>`. A session has no
+  place for a rules file, so it has only the skill, and `run` reports the
+  fallback.
+- `on-demand`: a skill in the plugin.
+
+For a session, `run` writes a settings file under
+`~/.rig-crew/claude/sessions/` with the marketplaces and the three keys, and
+passes it as `claude --settings <file>`. It refuses a `--settings` of the
+user's own, because Claude Code keeps only the last one. It removes the file and
+its record when the child ends; `use --off --session <name>` clears one that a
+killed `run` left. A plugin that a settings file has on and no record lists is
+switched off for the session and reported.
+
+A project activation relies on the user-level registration serving a project.
+That, and the `false` entries, have not been checked against a real Claude Code;
+`cmd/rig-crew/testdata/handcheck/README.md` is the check. The design's fallback,
+writing the marketplace into the project's settings, is not built.
+
+### Codex
+
+The adapter installs, activates and runs packs that list no agents (milestone 1
+of the Codex packs spec, 2026-12-25). `install` refuses a pack with agents.
+Support for those is designed and not built.
+
+- `install` stores the pack's skills and `always` steering under
+  `~/.rig-crew/codex/<pack>/`, where Codex does not look. `paths` and
+  `on-demand` steering become skills.
+- `use` copies the skills to `~/.agents/skills/` or `DIR/.agents/skills/`. A
+  role pack also has an entry skill, `rig-crew-<pack>`, which Codex starts only
+  by name. A project's copies are ignored by Git.
+- A project activation cannot hide skills that are copied globally; only `run`
+  can switch them off.
+- `run` needs the packs active for the session's folder or globally, and copies
+  that match the installed packs. It passes the folder, the steering, the actor
+  and workflow and the skills to switch off as Codex settings, and writes
+  nothing under `~/.codex`. It needs `--replace-instructions` when it has
+  instructions to send, and refuses `resume`, `fork`, `queue`, `agents` and
+  `--worktree`.
+
+Codex does not enforce the allow and deny lists, and rig-crew reports that. None
+of this has been run against a real Codex;
+`cmd/rig-crew/testdata/handcheck-codex/README.md` is the check.
+
+### Kiro (designed, not built)
+
+The design renders one agent per profile whose `resources` list the active
+steering and skills, because Kiro custom agents see none unless listed, and
+prints `export` lines, because Kiro has no environment setting. Kiro has two
 agent formats (V2 and V3); V3 skips a V2 agent until it is upgraded, so the
-adapter targets V3 and records the engine in the manifest.
+adapter would target V3.
 
 ## Ownership and safety
 
 - **Manifest.** A rig-crew manifest lists every file it owns with its content
-  hash, and every entry it merged into a shared file. `install --role` keeps
-  one in each scope's harness directory. The pack commands keep one in
-  `~/.rig-crew/` and one in each project's `.rig-crew/`.
+  hash, and every entry it merged into a shared file. There are three:
+  - the global one, `~/.rig-crew/manifest.json`: installed packs with their
+    files per harness, their marketplace registrations, what `pack add` and
+    `profile new` wrote, the global and session activations, and the list of
+    projects with an activation;
+  - a project's, `DIR/.rig-crew/manifest.json`: only that project's
+    activations, with the files and settings entries they wrote, so `use --off`
+    removes exactly those. It records no installed pack and no registration;
+  - the separate record that `install --role` keeps, in `.rig-crew/` under the
+    scope's harness directory (`.claude/` or `.agents/`).
+
+  Nothing is migrated: the pack commands do not take over a role that
+  `install --role` recorded. For Codex, where both write the same skill folders,
+  `use` and `run` refuse while such a role is recorded, and `install --role`
+  refuses while an activation is. Each names the command that removes what is in
+  its way.
 - **Owned files** (agents, skills, rules files) are written whole and hashed
   with SHA-256. An owned file whose hash no longer matches, or an unowned file
   at that path that differs from what we would write, stops the operation
@@ -133,8 +280,9 @@ adapter targets V3 and records the engine in the manifest.
   is adopted. There is no `--force` in v1. Customisations belong in separately
   named files the installer never owns.
 - **Shared files** are merged, never replaced. Settings (JSON): each added
-  allow/deny entry and env key is recorded and removed on uninstall, nothing
-  else. rig-crew writes nothing in `AGENTS.md` or `~/.codex`.
+  allow/deny entry, env key, plugin entry and marketplace is recorded and
+  removed with the record that added it, nothing else. rig-crew writes nothing
+  in `AGENTS.md` or `~/.codex`.
 - **Writes are guarded.** An install takes an exclusive lock file in the
   scope, refuses symlinks and junctions on every path it touches, re-checks the
   manifest and each target under the lock, writes atomically, and rolls back
@@ -158,22 +306,25 @@ adapter targets V3 and records the engine in the manifest.
 ## rig integration
 
 - **Workflow file.** The chosen workflow is copied to
-  `~/.rig/workflows/<name>.json` (spec D1) whatever the scope, and
-  `RIG_WORKFLOW` is set to that absolute path in the harness's environment at
-  the chosen scope, with `RIG_ACTOR` set to the role's actor. A harness with no
-  environment setting gets printed `export` lines instead (spec O4).
+  `~/.rig/workflows/<name>.json` (spec D1) whatever the level, and
+  `RIG_WORKFLOW` is set to that absolute path in the harness's environment, with
+  `RIG_ACTOR` as described under Packs and profiles. `install --role` sets both
+  at the chosen scope; where the harness has no environment setting it prints
+  `export` lines instead (spec O4).
 - **Shared workflow file.** Several scopes may use one workflow file. The
   workflow manifest in `~/.rig/workflows/` records which scopes reference it;
-  it is overwritten only when unmodified and removed when the last one
-  uninstalls. `use` and `run` also refuse to replace it with other content
-  while something else uses it. They name each user, with the `use --off` or
-  `uninstall` command that frees it where they know one. An activation may
-  update the file when nothing else uses it.
-- **Minimum rig.** `install` checks `rig version`: 0.5.0 for `solo` and the
-  developer and tester roles; 0.6.0 for `team` and the product-owner and
-  scrum-master roles.
+  it is overwritten only when unmodified and removed when the last one is gone.
+  `use` and `run` also refuse to replace it with other content while something
+  else uses it, and `install --role` refuses while an activation or session uses
+  it. They name each user, with the `use --off` or `uninstall` command that
+  frees it where they know one. An activation may update the file when nothing
+  else uses it.
+- **Minimum rig.** `install`, `use` and `run` check `rig version` against the
+  `minRig` of the packs. `solo` and the developer and tester packs need 0.6.0.
+  The product-owner and tech-lead packs need the `minRig` in their `pack.json`,
+  1.1.0 today.
 - **Hooks may call rig.** rig releases `store.lock` before it runs a move's
-  `enter:` hooks, so `team.json` hooks can run `rig tracker report`.
+  `enter:` hooks, so a workflow's hooks can run `rig tracker report`.
 
 ## Models
 
@@ -182,24 +333,23 @@ folder maps the hints to its current IDs (`harnesses/<h>/models.json`). A
 user-owned `rig-crew-models.json` in the scope's harness directory (for Claude
 Code, `.claude/rig-crew-models.json`), which the installer never writes, can pin a model per agent; `null`
 means the harness's own default. Pins are resolved into the native field at
-install time, so changing them needs a reinstall.
+install time, so changing them needs a reinstall. A pack install reads the file
+in the home folder.
 
 ## Boundaries that must not be crossed
 
 - Only `internal/install` writes to disk, and only to paths the plan names.
 - Only an adapter knows a harness's file formats. `cmd/` and `catalog` name no
   harness.
-- Nothing in `pool/`, `roles/` or `workflows/` names a harness. Everything
-  harness-specific lives under `harnesses/<h>/`.
-- Role allow entries are plain words: lowercase letters, digits and hyphens,
-  single spaces between words. `*` and `|` are refused at load in v1; wildcards
-  are revisited when the scrum-master role is planned.
-- No role's deny entry may overlap, by word prefix, an allow entry of another
-  role, because a deny from a global install, or from a project install in the
-  same project, overrides another role's allow. A role's own prohibitions
-  are expressed by leaving the command out of its allow list, so it prompts,
-  and in its `RULES.md`. Task 09's test `TestDrift_DenyDoesNotOverlapAllow`
-  (AC12) enforces it.
+- Nothing in `pool/`, `packs/`, `profiles/` or `workflows/` names a harness.
+  Everything harness-specific lives under `harnesses/<h>/`.
+- Pack allow entries are plain words: lowercase letters, digits and hyphens,
+  single spaces between words. `*` and `|` are refused at load.
+- No shipped pack's deny entry may overlap, by word prefix, an allow entry of
+  another, because a deny at any level overrides another role's allow. A role's
+  own prohibitions are expressed by leaving the command out of its allow list,
+  so it prompts, and in its `RULES.md`. The test
+  `TestDrift_DenyDoesNotOverlapAllow` enforces it.
 - Re-applying a role converges on its plan: settings entries, keys, files and
   workflow references the role recorded earlier but no longer plans are
   removed, exactly as dropped owned files are.
@@ -229,3 +379,15 @@ install time, so changing them needs a reinstall.
   closely gets its licence checked and a `NOTICE` line. O7: GitHub issues for
   the worked examples. O8: a separate binary, not a rig subcommand, in v1.
 - 2026-11-25 — The loop docs and plan history stay untracked, as in rig.
+- 2026-11-28 — Packs and profiles: a pack installs once, in the home folder,
+  and profiles switch packs on for the user, a project or a session. Rejected:
+  installing in a project (amended 2026-12-24), where a committed file could
+  become part of a plugin that folder trust does not cover. The Claude Code
+  spike (2026-12-24, version 2.1.354) chose: plugins switched on by writing
+  settings only; marketplaces registered in the user settings, because project
+  settings ignore one until the folder is trusted; `--settings` with every key
+  on each session start; a SessionStart hook for `always` steering; and rules
+  files with `paths:` for `paths` steering, which load only on a match. The
+  build uses one marketplace per pack, not one for all, so each install and
+  uninstall owns its own files and registration. The spike code is deleted; Git
+  history holds it and its findings.

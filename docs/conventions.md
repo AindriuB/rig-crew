@@ -33,13 +33,14 @@ in design.**
 - Output names things by slug and a plain example first, ids second
   (`developer`, `01-go-skeleton (t-0jny)`), as rig's output does.
 
-## Content (`pool/`, `roles/`, `workflows/`)
+## Content (`pool/`, `packs/`, `profiles/`, `workflows/`)
 
 - A file's `name` equals its file or folder name, in kebab-case.
-- JSON is two-space indented, no trailing commas. Every role file validates
-  against `schema/`.
+- JSON is two-space indented, no trailing commas. Every pack and profile file
+  validates against `schema/`.
 - Prose lives in Markdown, never in a JSON string.
-- Nothing in `pool/`, `roles/` or `workflows/` names a harness or a model ID.
+- Nothing in `pool/`, `packs/`, `profiles/` or `workflows/` names a harness or
+  a model ID.
   Harness-specific content lives under `harnesses/<h>/`.
 - An agent added for one harness is added for every supported harness in the
   same change, or the drift test fails.
@@ -50,7 +51,7 @@ in design.**
 ## Tests
 
 - `go test ./...` passes on Linux, macOS and Windows.
-- Golden files for every role × harness render live in `testdata/`. Change
+- Golden files for the renders live in `testdata/`. Change
   them with `go test ./... -update` and commit the diff with the change that
   caused it.
 - Install tests run against a temporary directory with a fake home. Every
@@ -69,7 +70,7 @@ in design.**
 ## Documentation
 
 - Prose in complete sentences. Tables only for tabular content.
-- Each role's `README.md` has the five sections the design names: what the
+- Each role pack's `README.md` has the five sections the design names: what the
   role is; install; a day with rig; the states and gates it owns; `solo` mode.
 - Code comments are short. Only a trap or a decision that would otherwise be
   re-argued earns more than two lines.

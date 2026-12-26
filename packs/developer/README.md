@@ -11,13 +11,16 @@ it needs. It works under the `solo` workflow and acts as `developer`.
 ## Install
 
 ```
-rig-crew install --role developer --harness <harness> --workflow solo --project <dir>
-rig-crew install --role developer --harness <harness> --workflow solo --global
+rig-crew install developer
+rig-crew use developer --project <dir>
 ```
 
-Use exactly one of `--project <dir>` and `--global`. Add `--dry-run` first: it
-lists the files, settings and workflow the install would write, and writes
-nothing. It needs rig 0.5.0 or later.
+`install` puts the pack in your home folder. `use` switches it on, for one
+project with `--project <dir>` or for your account with `--global`. Add
+`--dry-run` to see what either would do without writing. To have it for one
+session only, run `rig-crew run --profile developer -- claude` after `install`.
+The pack needs rig 0.6.0 or later. It lists agents, so it works in Claude Code
+and not yet in Codex.
 
 ## A day with rig
 
@@ -49,4 +52,5 @@ Merging is a human step.
 In `solo` one agent plays every part: it implements, reviews through the
 `code-reviewer` agent, and ships. A human refines the task before it is
 planned and merges after it is ready. The developer never merges, not even a sub-task, and does not run
-`rig task finish`. It cannot create tasks, or push to, pull from or report to the tracker.
+`rig task finish`. Creating a task, or pushing to, pulling from or reporting to the
+tracker, is not in its allow list, so Claude Code asks you first.
