@@ -65,7 +65,7 @@ if [ -d "$RCC_SRC" ]; then
   export CODEX_HOME=/private/tmp/rig-crew-codex-check/home/.codex
   export GIT_CONFIG_GLOBAL=/private/tmp/rig-crew-codex-check/gitconfig
   export GIT_CONFIG_NOSYSTEM=1
-  unset RIG_ACTOR RIG_WORKFLOW GIT_DIR GIT_WORK_TREE ZDOTDIR OPENAI_API_KEY CODEX_API_KEY
+  unset RIG_ACTOR RIG_WORKFLOW GIT_DIR GIT_WORK_TREE ZDOTDIR OPENAI_API_KEY CODEX_API_KEY CODEX_SQLITE_HOME CODEX_ROLLOUT_TRACE_ROOT
 fi
 rcc_ok() {
   [ "${RCC_MADE:-}" = yes ] && [ -d /private/tmp/rig-crew-codex-check ] && [ -O /private/tmp/rig-crew-codex-check ] &&
@@ -75,7 +75,8 @@ rcc_ok() {
   [ "${CODEX_HOME:-}" = /private/tmp/rig-crew-codex-check/home/.codex ] &&
   [ "${GIT_CONFIG_GLOBAL:-}" = /private/tmp/rig-crew-codex-check/gitconfig ] &&
   [ "${GIT_CONFIG_NOSYSTEM:-}" = 1 ] &&
-  [ -z "${RIG_ACTOR+set}${RIG_WORKFLOW+set}" ]
+  [ -z "${RIG_ACTOR+set}${RIG_WORKFLOW+set}" ] &&
+  [ -z "${CODEX_SQLITE_HOME+set}${CODEX_ROLLOUT_TRACE_ROOT+set}" ]
 }
 rcc_run() {
   if rcc_ok; then
@@ -202,8 +203,9 @@ rcc_run /private/tmp/rig-crew-codex-check/repo codex debug prompt-input | rcc_sk
 ```
 
 Look for all of: `codexcheck-skill` (in the project), `codexcheck-deeper` (a
-deeper `SKILL.md`), `codexcheck-linked` (through the link), `discover` and
-`requirements` (in the home folder), `tech-shape` and `decision-record`.
+deeper `SKILL.md`), `codexcheck-linked` (through the link), `discover`,
+`measure` and `requirements` (in the home folder), `tech-shape` and
+`decision-record`.
 
 Then a tech-lead session in the same place:
 
@@ -212,7 +214,8 @@ rcc_run /private/tmp/rig-crew-codex-check/repo /private/tmp/rig-crew-codex-check
 ```
 
 Look for: `tech-shape` and `decision-record`, and none of `codexcheck-skill`,
-`codexcheck-deeper`, `codexcheck-linked`, `discover` and `requirements`.
+`codexcheck-deeper`, `codexcheck-linked`, `discover`, `measure` and
+`requirements`.
 
 Result for point 3: pass / fail. Note:
 
@@ -232,8 +235,8 @@ rcc_run /private/tmp/rig-crew-codex-check/repo /private/tmp/rig-crew-codex-check
 rcc_run /private/tmp/rig-crew-codex-check/repo /private/tmp/rig-crew-codex-check/rig-crew run --profile tech-lead --harness codex --replace-instructions -- codex debug prompt-input | rcc_skills
 ```
 
-Look for: the first list has `discover` and `requirements` and not `tech-shape`
-or `decision-record`. The second is the other way round. Neither has
+Look for: the first list has `discover`, `measure` and `requirements` and not
+`tech-shape` or `decision-record`. The second is the other way round. Neither has
 `codexcheck-skill` or `codexcheck-deeper`, which are active in `repo`.
 
 Now open one session of each. Send no message. Type `/skills`, open the list
@@ -376,8 +379,8 @@ printf '%s\n' 'model_reasoning_effort = "low"' | rcc_run /private/tmp/rig-crew-c
 rcc_run /private/tmp/rig-crew-codex-check /private/tmp/rig-crew-codex-check/rig-crew run --profile tech-lead --harness codex --replace-instructions -- codex --profile picked --cd "/private/tmp/rig-crew-codex-check/tech lead" debug prompt-input | rcc_skills
 ```
 
-Look for (no model): `tech-shape` and `decision-record`, and not `discover` or
-`requirements`.
+Look for (no model): `tech-shape` and `decision-record`, and not `discover`,
+`measure` or `requirements`.
 
 **Calls the model: 1 turn.** Type `/quit` after the answer.
 
@@ -403,7 +406,7 @@ rcc_run /private/tmp/rig-crew-codex-check/new-tree /private/tmp/rig-crew-codex-c
 rcc_run /private/tmp/rig-crew-codex-check/new-tree codex debug prompt-input | rcc_skills
 ```
 
-Look for: the first list has no `codexcheck`, `discover` or `tech-shape`. The
+Look for: the first list has no `codexcheck`, `discover`, `measure` or `tech-shape`. The
 second has `codexcheck-skill`.
 
 Result for point 10: pass / fail. Note:

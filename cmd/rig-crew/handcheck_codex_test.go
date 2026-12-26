@@ -347,6 +347,7 @@ func newHandcheckCodexRun(t *testing.T) *handcheckCodexRun {
 		t.Fatal(err)
 	}
 	codexStub := fmt.Sprintf(handcheckCodexStub, "codex", r.log) +
+		fmt.Sprintf("[ -z \"${CODEX_SQLITE_HOME+set}${CODEX_ROLLOUT_TRACE_ROOT+set}\" ] || echo \"$HANDCHECK_BLOCK $*\" >> '%s/moved-files'\n", r.root) +
 		fmt.Sprintf("case \"$1:$CODEX_HOME\" in 'login:%s/'*) printf 'stub\\n' > \"$CODEX_HOME/auth.json\"; cp \"$CODEX_HOME/config.toml\" '%s/login-config' ;; esac\n", r.folder, r.root) +
 		fmt.Sprintf("if [ \"$HANDCHECK_BLOCK\" = 8 ] && [ -f .codex/config.toml ]; then cp .codex/config.toml '%s/project-config'; fi\n", r.root)
 	rigStub := fmt.Sprintf(handcheckCodexStub, "rig", r.log) +
@@ -395,6 +396,7 @@ func (r *handcheckCodexRun) shell(t *testing.T, body string) string {
 	env := []string{
 		"HOME=" + r.decoy, "XDG_CONFIG_HOME=" + r.root + "/xdg", "CODEX_HOME=" + r.decoy + "/.codex",
 		"GIT_CONFIG_GLOBAL=" + r.decoy + "/.gitconfig", "ZDOTDIR=" + r.decoy, "TMPDIR=" + r.root + "/tmp", "GOTOOLCHAIN=local",
+		"CODEX_SQLITE_HOME=" + r.decoy + "/.codex", "CODEX_ROLLOUT_TRACE_ROOT=" + r.decoy + "/.codex",
 	}
 	dirs := []string{r.stubs}
 	for _, tool := range []string{"go", "git"} {
@@ -545,6 +547,9 @@ func TestHandcheckCodex_PageRuns(t *testing.T) {
 	if codexCalls == 0 {
 		t.Fatalf("codex was never started:\n%s", out)
 	}
+	if moved, err := os.ReadFile(r.root + "/moved-files"); !os.IsNotExist(err) {
+		t.Errorf("codex was started with a variable that moves its files: %v\n%s", err, moved)
+	}
 
 	const (
 		linked  = "repo/.agents/skills/linked/codexcheck-linked/SKILL.md"
@@ -555,16 +560,17 @@ func TestHandcheckCodex_PageRuns(t *testing.T) {
 		tlADR   = "repo/.agents/skills/decision-record/SKILL.md"
 		poEntry = "home/.agents/skills/rig-crew-product-owner/SKILL.md"
 		poFind  = "home/.agents/skills/discover/SKILL.md"
+		poAim   = "home/.agents/skills/measure/SKILL.md"
 		poNeeds = "home/.agents/skills/requirements/SKILL.md"
 	)
 	type session struct {
 		section, dir, actor string
 		off                 []string
 	}
-	techLead := []string{skill, deeper, tlEntry, poEntry, poFind, poNeeds}
+	techLead := []string{skill, deeper, tlEntry, poEntry, poFind, poAim, poNeeds}
 	productOwner := []string{skill, deeper, tlEntry, tlShape, tlADR, poEntry}
-	withPack := []string{tlEntry, poEntry, poFind, poNeeds}
-	spaced := []string{"tech lead/.agents/skills/rig-crew-tech-lead/SKILL.md", poEntry, poFind, poNeeds}
+	withPack := []string{tlEntry, poEntry, poFind, poAim, poNeeds}
+	spaced := []string{"tech lead/.agents/skills/rig-crew-tech-lead/SKILL.md", poEntry, poFind, poAim, poNeeds}
 	want := []session{
 		{"3", "repo", "tech-lead", append([]string{linked, "shared/.agents/skills/codexcheck-linked/SKILL.md"}, techLead...)},
 		{"4", "repo", "product-owner", productOwner}, // debug prompt-input
@@ -679,6 +685,8 @@ func TestHandcheckCodex_Guard(t *testing.T) {
 		"no GIT_CONFIG_GLOBAL":             "unset GIT_CONFIG_GLOBAL",
 		"no GIT_CONFIG_NOSYSTEM":           "unset GIT_CONFIG_NOSYSTEM",
 		"an actor":                         "export RIG_ACTOR=someone",
+		"a Codex state folder":             "export CODEX_SQLITE_HOME='" + r.decoy + "'",
+		"a Codex trace folder":             "export CODEX_ROLLOUT_TRACE_ROOT='" + r.decoy + "'",
 		"a workflow":                       "export RIG_WORKFLOW=some",
 	}
 	names := slices.Sorted(maps.Keys(cases))

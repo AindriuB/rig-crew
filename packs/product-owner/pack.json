@@ -10,21 +10,23 @@
   "agents": [],
   "skills": [
     "discover",
-    "requirements"
+    "requirements",
+    "measure"
   ],
   "rig": {
     "allow": [
       "task show",
       "task list",
       "task set",
-      "task move",
       "finding list",
       "note list",
       "workflow show",
       "finding set",
       "note add"
     ],
-    "deny": []
+    "deny": [
+      "task finish"
+    ]
   },
   "shell": {
     "allow": []

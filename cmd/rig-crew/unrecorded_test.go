@@ -24,7 +24,7 @@ import (
 const ownMark = ".rig-crew-copy"
 
 var (
-	ownerSkills = []string{"discover", "requirements", "rig-crew-product-owner"}
+	ownerSkills = []string{"discover", "measure", "requirements", "rig-crew-product-owner"}
 	leadSkills  = []string{"decision-record", "rig-crew-tech-lead", "tech-shape"}
 )
 
@@ -734,7 +734,7 @@ func TestUnrecorded_GlobalCopyWins(t *testing.T) {
 	c.list(t)
 	off, errs := c.both(t, c.repo, "product-owner")
 	allOff(t, off, skillFiles(c.repo, ownerSkills)...)
-	noneOff(t, off, skillFiles(c.home, ownerSkills[:2])...)
+	noneOff(t, off, skillFiles(c.home, ownerSkills[:3])...)
 	oneReport(t, errs, c.repo, false)
 
 	// A link to the copy the session uses is that copy.
@@ -745,7 +745,7 @@ func TestUnrecorded_GlobalCopyWins(t *testing.T) {
 	c.symlink(t, copied(c.home, "discover"), copied(c.repo, "discover"))
 	c.symlink(t, copied(c.home, "requirements"), copied(c.repo, "other-name"))
 	off, errs = c.both(t, c.repo, "product-owner")
-	noneOff(t, off, append(skillFiles(c.home, ownerSkills[:2]), skillFiles(c.repo, []string{"discover", "other-name"})...)...)
+	noneOff(t, off, append(skillFiles(c.home, ownerSkills[:3]), skillFiles(c.repo, []string{"discover", "other-name"})...)...)
 	if len(reports(errs)) != 0 {
 		t.Fatalf("reports %q", errs)
 	}
