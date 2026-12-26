@@ -101,8 +101,8 @@ globally stay visible to a project, and only `run` hides them.
 The pack commands record what they wrote in `~/.rig-crew/` and, for a project,
 in `DIR/.rig-crew/`. `install --role` keeps its record in `.rig-crew/` under the
 harness folder, such as `.claude/` or `.agents/`. An activation with a workflow,
-and `install --role`, copy that workflow to `~/.rig/workflows/<name>.json`. `DIR` must be an existing directory. Project
-settings go to `.claude/settings.local.json`, which is not meant to be
+and `install --role`, copy that workflow to `~/.rig/workflows/<name>.json`.
+`DIR` must be an existing directory. Project settings go to `.claude/settings.local.json`, which is not meant to be
 committed, because it holds an absolute path.
 
 `install --role` writes under `DIR`, or under your home directory with

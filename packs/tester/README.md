@@ -5,8 +5,8 @@
 The tester checks a pull request. It installs three agents (`tester`,
 `exploratory-tester`, `explorer`) and two skills (`pr-review`,
 `verification-before-completion`), plus its rules, which are always loaded, and
-the `rig` permissions it needs. It works under the `solo` workflow and acts as `tester`. It works from the
-pull request, not from a task's stored state.
+the `rig` permissions it needs. It works under the `solo` workflow and acts as
+`tester`. It works from the pull request, not from a task's stored state.
 
 ## Install
 

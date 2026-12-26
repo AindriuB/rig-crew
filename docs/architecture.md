@@ -58,8 +58,8 @@ Packs, profiles, workflows, prompts and skills are found by listing folders.
 Adding one is a folder, not code. `--from DIR` on `list`, `install`, `render`
 and `uninstall` overlays a local folder with the same layout, so a team adds its
 own without forking. On `uninstall` it belongs to the pack form only:
-`uninstall --role` takes none. `use` and `run` take no `--from`. A user adds one pack with
-`rig-crew pack add <dir>`, which copies it to `~/.rig-crew/packs/`, and a
+`uninstall --role` takes none. `use` and `run` take no `--from`. A user adds one
+pack with `rig-crew pack add <dir>`, which copies it to `~/.rig-crew/packs/`, and a
 profile with `rig-crew profile new`. A harness is one Go adapter registered by
 name, with a `harnesses/<h>/` folder where it needs one; that is the only
 extension that needs code.
