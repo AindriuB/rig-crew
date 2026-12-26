@@ -100,6 +100,27 @@ func usersBlocked(st install.State, h harness.Harness, level, base string) error
 	return ownLines("folders that rig-crew's record there lists are now your own, so nothing is changed:" + copyLines(folders, advice))
 }
 
+// usersBlockedUnread is usersBlocked where ReadState failed and gave only st,
+// perhaps for the manifest of another project. The record at the level is read
+// by itself, and an unusable one is left be.
+func usersBlockedUnread(st install.State, h harness.Harness, level, base, home string) error {
+	// Read as a home's, its records come back even if a listed one fails.
+	own, _ := install.ReadState(base, "")
+	for _, a := range own.Activations {
+		if a.Scope != "global" { // of a project that this manifest lists
+			continue
+		}
+		if level == install.LevelProject {
+			a.Scope, a.Project = "project", base
+		}
+		st.Activations = append(st.Activations, a)
+	}
+	if unusableRecord(st, h.Name(), level, base, home) {
+		return nil
+	}
+	return usersBlocked(st, h, level, base)
+}
+
 // useBlocked is the refusal of use at a level where there is a user's folder in
 // a recorded place, or a copy that no record lists.
 func useBlocked(st install.State, h harness.Harness, level, base, home string) ([]plan.Report, error) {

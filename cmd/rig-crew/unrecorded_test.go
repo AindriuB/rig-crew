@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -557,6 +558,117 @@ func TestUnrecorded_OwnSkillsLeftAlone(t *testing.T) {
 		})
 	}
 
+	// f-1941: the refusal holds when another listed project's manifest cannot be
+	// read, wherever that project sorts among the others.
+	for _, level := range []string{"project", "global"} {
+		for _, broken := range []string{"!first", "~last"} {
+			t.Run("another manifest cannot be read, "+level+", "+broken, func(t *testing.T) {
+				c := newCodexRun(t)
+				dir, base := c.repo, c.repo
+				if level == "global" {
+					dir, base = "", c.home
+				}
+				c.activate(t, "tech-lead", dir)
+				c.breakListed(t, broken)
+				folder := copied(base, "tech-shape")
+				remove(t, filepath.Join(folder, ownMark))
+				c.refusesUsers(t, []string{folder}, append([]string{"use", "--off"}, where(dir)...)...)
+				c.refusesUsers(t, []string{folder}, append([]string{"use", "tech-lead"}, where(dir)...)...)
+			})
+		}
+	}
+	// Without such a folder of this level's own record, use --off removes as
+	// before, and use fails on the manifest.
+	for _, tc := range []struct {
+		name string
+		make func(t *testing.T, c *codexRun)
+		kept bool // the record's files stay
+	}{
+		{"untouched copies", func(t *testing.T, c *codexRun) {}, false},
+		{"a record made under another home", func(t *testing.T, c *codexRun) {
+			remove(t, copied(c.repo, "tech-shape", ownMark))
+			other := t.TempDir()
+			c.record(t, c.repo, "codex", func(rec map[string]any) { rec["home"] = other })
+		}, true},
+		{"a manifest that lists another project", func(t *testing.T, c *codexRun) {
+			other := repository(t)
+			c.activate(t, "tech-lead", other)
+			remove(t, copied(other, "tech-shape", ownMark))
+			path := filepath.Join(c.repo, ownState, "manifest.json")
+			var m map[string]any
+			if err := json.Unmarshal([]byte(readFile(t, path)), &m); err != nil {
+				t.Fatal(err)
+			}
+			m["projects"] = []string{other}
+			b, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, path, string(b))
+		}, false},
+	} {
+		t.Run("another manifest cannot be read, "+tc.name, func(t *testing.T) {
+			c := newCodexRun(t)
+			c.activate(t, "tech-lead", c.repo)
+			tc.make(t, c)
+			c.breakListed(t, "~last")
+			_, _, errs := c.run("use", "tech-lead", "--project", c.repo, "--harness", "codex")
+			if strings.Contains(errs, "now your own") {
+				t.Fatalf("use: %q", errs)
+			}
+			_, _, errs = c.run("use", "--off", "--project", c.repo, "--harness", "codex")
+			if strings.Contains(errs, "now your own") {
+				t.Fatalf("use --off: %q", errs)
+			}
+			if !tc.kept && exists(copied(c.repo, "tech-shape", "SKILL.md")) {
+				t.Fatalf("still there: %q", errs)
+			}
+		})
+	}
+
+	// f-1wqs: a record at the wrong level says which copies from before the mark
+	// are not the user's. Marked ones it does not record. At the global level
+	// install refuses such a record itself.
+	for _, off := range []bool{false, true} {
+		t.Run(fmt.Sprintf("copies without marks, record at the wrong level, off %v", off), func(t *testing.T) {
+			c := newCodexRun(t)
+			c.activate(t, "tech-lead", c.repo)
+			args := []string{"use", "tech-lead", "--project", c.repo, "--harness", "codex"}
+			if off {
+				args = []string{"use", "--off", "--project", c.repo, "--harness", "codex"}
+			}
+			c.record(t, c.repo, "codex", func(rec map[string]any) {
+				rec["activation"].(map[string]any)["level"] = "global"
+			})
+			if !off {
+				code, _, errs := c.run(args...)
+				if code != 1 || !slices.Equal(listedPaths(errs), folders(c.repo, leadSkills)) {
+					t.Fatalf("marked: code=%d err=%q", code, errs)
+				}
+			}
+			c.record(t, c.repo, "codex", func(rec map[string]any) {
+				files := rec["files"].(map[string]any)
+				for name := range files {
+					if strings.HasSuffix(name, ownMark) {
+						delete(files, name)
+					}
+				}
+			})
+			for _, s := range leadSkills {
+				remove(t, copied(c.repo, s, ownMark))
+			}
+			kept := readFile(t, copied(c.repo, "tech-shape", "SKILL.md"))
+			c.ok(t, append(args, "--dry-run")...)
+			c.ok(t, args...)
+			if off == exists(copied(c.repo, "tech-shape", "SKILL.md")) {
+				t.Fatal("tech-shape: removed or left wrongly")
+			}
+			if !off && readFile(t, copied(c.repo, "tech-shape", "SKILL.md")) != kept {
+				t.Fatal("changed")
+			}
+		})
+	}
+
 	c := newCodexRun(t)
 	c.activate(t, "product-owner", "")
 	// A marked folder that was renamed, one named as a pack's skill, one with the
@@ -637,6 +749,18 @@ func TestUnrecorded_GlobalCopyWins(t *testing.T) {
 	if len(reports(errs)) != 0 {
 		t.Fatalf("reports %q", errs)
 	}
+}
+
+// breakListed adds to the global list a project, beside the repository, whose
+// manifest cannot be read.
+func (c *codexRun) breakListed(t *testing.T, name string) {
+	t.Helper()
+	broken := filepath.Join(filepath.Dir(c.repo), name)
+	writeFile(t, filepath.Join(broken, ownState, "manifest.json"), "{")
+	c.editGlobal(t, func(m map[string]any) {
+		listed, _ := m["projects"].([]any)
+		m["projects"] = append(listed, broken)
+	})
 }
 
 // tree is snapshot for folders that hold links, which it does not follow.

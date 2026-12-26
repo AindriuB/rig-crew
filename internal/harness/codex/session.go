@@ -136,9 +136,11 @@ func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool)
 	session := func(c class) bool { return c == classSession }
 	copyOfItsOwn := func(c class) bool { return c != classUsers }
 	off := map[string]bool{}
+	var kept []os.FileInfo // what the session's copies list stays on
 	for _, dir := range dirs {
 		c, recorded, marked := v.packFiles(dir)
 		if c == classSession {
+			kept = append(kept, v.ownFiles(dir, recorded, marked)...)
 			continue
 		}
 		for _, f := range recorded {
@@ -153,6 +155,11 @@ func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool)
 			}
 		}
 	}
+	// Also under a mark that was put in a deeper folder of such a copy.
+	maps.DeleteFunc(off, func(file string, _ bool) bool {
+		info, err := os.Stat(file)
+		return err == nil && sameAs(kept, info)
+	})
 	return slices.Sorted(maps.Keys(off))
 }
 

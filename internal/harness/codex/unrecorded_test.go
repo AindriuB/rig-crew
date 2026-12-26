@@ -247,6 +247,28 @@ func TestCodexUnrecorded_MarkNamesItsFolder(t *testing.T) {
 			t.Errorf("through a link: off %q", got)
 		}
 	})
+	// A record that run does not use, as one at the wrong level, still says what
+	// is not the user's: its copy from before the mark is not.
+	t.Run("a record that is only asked about", func(t *testing.T) {
+		for _, tc := range []struct {
+			lists  []string
+			mark   string
+			linked bool
+			yours  bool
+		}{
+			{[]string{"x/SKILL.md"}, "missing", false, false},
+			{[]string{"x/SKILL.md"}, "missing", true, true},
+			{[]string{"x/SKILL.md"}, "another", false, true},
+			{[]string{"x/SKILL.md", "x/.rig-crew-copy"}, "missing", false, true},
+		} {
+			repo := realTemp(t)
+			skillFolder(t, repo, "x", tc.mark, tc.linked)
+			got, _ := codex.New().Users(nil, []harness.Active{recorded("project", repo, tc.lists...)})
+			if (len(got) == 1) != tc.yours {
+				t.Errorf("%v: yours %q", tc, got)
+			}
+		}
+	})
 	t.Run("letter case", func(t *testing.T) {
 		for _, lists := range [][]string{nil, {"x/SKILL.md"}, {"x/SKILL.md", "x/.rig-crew-copy"}} {
 			req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
@@ -350,14 +372,15 @@ func classAt(t *testing.T, req harness.ActivationRequest, repo string) string {
 	file := inSkills(repo, "x", "SKILL.md")
 	isOff := slices.Contains(off(t, sessionArgs(t, req)), file)
 	listed, _ := unrecorded(repo, req.Above...)
-	there := []harness.Active{recorded("project", repo, "x/SKILL.md")}
-	yours, _ := codex.New().Users(req.Above, there)
+	// The records that are asked about are those given, so that where none lists
+	// the folder there is nothing to ask.
+	yours, _ := codex.New().Users(req.Above, req.Above)
 	switch {
 	case isOff && len(listed) == 0 && len(yours) == 0:
 		return "recorded"
 	case isOff && slices.Equal(listed, []string{inSkills(repo, "x")}) && len(yours) == 0:
 		return "unrecorded"
-	case !isOff && len(listed) == 0 && slices.Equal(yours, []string{inSkills(repo, "x")}):
+	case !isOff && len(listed) == 0 && (req.Above == nil && yours == nil || len(yours) == 1):
 		return "user's"
 	}
 	return fmt.Sprintf("off %v, listed %q, yours %q", isOff, listed, yours)
@@ -678,6 +701,46 @@ func TestCodexUnrecorded_CopyInsideACopy(t *testing.T) {
 		t.Fatalf("off %q, want %q", got, want)
 	}
 	req.Above = req.Above[:1]
+
+	// A mark planted deeper in the copy in use takes nothing that the copy's own
+	// record or mark lists (f-0fqy). A whole copy moved into it still goes off.
+	for _, tc := range []struct {
+		name   string
+		lists  []string // what the record lists in s
+		mark   string   // the files of the mark of s
+		linked bool     // s is a link to a folder elsewhere
+	}{
+		{"planted, the mark lists it", []string{"s/SKILL.md"}, `"SKILL.md","examples/SKILL.md"`, false},
+		{"planted, the record lists it", []string{"s/SKILL.md", "s/examples/SKILL.md"}, `"SKILL.md"`, false},
+		{"planted, a linked copy's record lists it", []string{"s/SKILL.md", "s/examples/SKILL.md"}, `"SKILL.md"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+			used := inSkills(repo, "s")
+			if tc.linked {
+				used = filepath.Join(realTemp(t), "s")
+				link(t, used, inSkills(repo, "s"))
+			}
+			put(t, filepath.Join(used, "SKILL.md"), "s")
+			put(t, filepath.Join(used, ".rig-crew-copy"), `{"skill":"s","files":[`+tc.mark+`]}`)
+			put(t, filepath.Join(used, "examples", "SKILL.md"), "e")
+			put(t, filepath.Join(used, "examples", ".rig-crew-copy"), `{"skill":"examples","files":["SKILL.md"]}`)
+			req.Above = []harness.Active{recorded("project", repo, tc.lists...)}
+			if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+				t.Fatalf("off %q", got)
+			}
+			// The moved copy's other files go off, as its own mark lists them.
+			moved := filepath.Join(used, "examples", "moved")
+			put(t, filepath.Join(moved, ".rig-crew-copy"), `{"skill":"moved","files":["SKILL.md","more/SKILL.md"]}`)
+			put(t, filepath.Join(moved, "SKILL.md"), "m")
+			put(t, filepath.Join(moved, "more", "SKILL.md"), "m")
+			shown := inSkills(repo, "s", "examples", "moved")
+			want := []string{filepath.Join(shown, "SKILL.md"), filepath.Join(shown, "more", "SKILL.md")}
+			if got := off(t, sessionArgs(t, req)); !slices.Equal(got, want) {
+				t.Fatalf("off %q, want %q", got, want)
+			}
+		})
+	}
 
 	// The copy in use stays on under a mark, though its own names another folder.
 	t.Run("in use under another name", func(t *testing.T) {

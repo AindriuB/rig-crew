@@ -491,10 +491,15 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if _, ok := h.(unrecordedFinder); ok && *cmd.session == "" {
 			before, readErr = install.ReadState(home, project)
 			look = readErr != nil || !unusableRecord(before, h.Name(), level, base, home)
-			if look && readErr == nil {
-				if err := usersBlocked(before, h, level, base); err != nil {
-					return fail(err)
-				}
+			var blocked error
+			switch {
+			case readErr != nil:
+				blocked = usersBlockedUnread(before, h, level, base, home)
+			case look:
+				blocked = usersBlocked(before, h, level, base)
+			}
+			if blocked != nil {
+				return fail(blocked)
 			}
 		}
 		res, err = install.Remove(ctx, home, sd, owner, install.Options{DryRun: *cmd.dryRun})
@@ -529,6 +534,13 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		}
 		st, err := install.ReadState(home, project)
 		if err != nil {
+			level, base := install.LevelProject, project
+			if project == "" {
+				level, base = install.LevelGlobal, home
+			}
+			if blocked := usersBlockedUnread(st, h, level, base, home); blocked != nil {
+				return fail(blocked)
+			}
 			return fail(err)
 		}
 		var folders []string

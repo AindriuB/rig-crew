@@ -76,6 +76,7 @@ type listedFolder struct {
 	byReal       listing
 	byLink       listing
 	skillFiles   []packFile // listed by a real path, and not led out by a link
+	linkFiles    []packFile // the same, listed through a link
 	isSearchedIn bool       // listed in a folder Codex searches
 }
 
@@ -113,10 +114,14 @@ func newView(records []harness.Active, searched func(base string) bool) *view {
 			by.files = true
 			by.mark = by.mark || file == markFile
 			l.isSearchedIn = l.isSearchedIn || searched != nil && searched(base)
-			// Through a link only the mark lists the files, and none is one that a
-			// link takes out of the folder.
-			if _, out := within(dir, file); !linked && !out && path.Base(file) == skillFile {
-				l.skillFiles = append(l.skillFiles, packFile{f, dir, file})
+			// Through a link only the mark lists the pack's files, and none is one
+			// that a link takes out of the folder.
+			if _, out := within(dir, file); !out && path.Base(file) == skillFile {
+				files := &l.skillFiles
+				if linked {
+					files = &l.linkFiles
+				}
+				*files = append(*files, packFile{f, dir, file})
 			}
 		}
 	}
@@ -224,6 +229,23 @@ func (v *view) packFiles(dir string) (c class, recorded, marked []packFile) {
 	return c, recorded, marked
 }
 
+// ownFiles are the files that a record or the mark of the copy at dir lists,
+// given those that packFiles found.
+func (v *view) ownFiles(dir string, recorded, marked []packFile) []os.FileInfo {
+	files := slices.Concat(recorded, marked)
+	info, _ := os.Stat(dir)
+	if l := v.find(dir, info); l != nil {
+		files = append(files, l.linkFiles...)
+	}
+	var out []os.FileInfo
+	for _, f := range files {
+		if i, err := os.Stat(f.full); err == nil {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
 // below reports that is holds for the class of a folder between f and its skill folder.
 func (v *view) below(f packFile, is func(class) bool) bool {
 	for d := path.Dir(f.rel); d != "."; d = path.Dir(d) {
@@ -258,9 +280,10 @@ func (*Harness) Unrecorded(at harness.Folder, records []harness.Active, gone []s
 }
 
 // Users lists the folders that are now the user's own in which there, the
-// records at one level, list files, and says how to go on.
+// records at one level, list files, and says how to go on. There may hold a
+// record that run does not use, which still says what is not the user's.
 func (*Harness) Users(records, there []harness.Active) ([]string, string) {
-	v := newView(records, nil)
+	v := newView(slices.Concat(records, there), nil)
 	var out []string
 	for _, a := range there {
 		for _, f := range a.Files {
