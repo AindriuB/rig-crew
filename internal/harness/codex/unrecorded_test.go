@@ -268,6 +268,14 @@ func TestCodexUnrecorded_MarkNamesItsFolder(t *testing.T) {
 				t.Errorf("%v: yours %q", tc, got)
 			}
 		}
+		// The records that run uses count beside it.
+		repo := realTemp(t)
+		skillFolder(t, repo, "x", "missing", false)
+		got, _ := codex.New().Users([]harness.Active{recorded("project", repo, "x/.rig-crew-copy")},
+			[]harness.Active{recorded("project", repo, "x/SKILL.md")})
+		if len(got) != 1 {
+			t.Errorf("a mark listed elsewhere: yours %q", got)
+		}
 	})
 	t.Run("letter case", func(t *testing.T) {
 		for _, lists := range [][]string{nil, {"x/SKILL.md"}, {"x/SKILL.md", "x/.rig-crew-copy"}} {

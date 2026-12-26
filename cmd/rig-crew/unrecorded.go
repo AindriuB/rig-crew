@@ -104,16 +104,17 @@ func usersBlocked(st install.State, h harness.Harness, level, base string) error
 // perhaps for the manifest of another project. The record at the level is read
 // by itself, and an unusable one is left be.
 func usersBlockedUnread(st install.State, h harness.Harness, level, base, home string) error {
-	// Read as a home's, its records come back even if a listed one fails.
-	own, _ := install.ReadState(base, "")
-	for _, a := range own.Activations {
-		if a.Scope != "global" { // of a project that this manifest lists
-			continue
+	// st holds the global records already, if they can be read at all.
+	if level == install.LevelProject {
+		// Read as a home's, its records come back even if a listed one fails.
+		own, _ := install.ReadState(base, "")
+		for _, a := range own.Activations {
+			// The others are of projects that this manifest lists.
+			if a.Scope == "global" {
+				a.Scope, a.Project = "project", base
+				st.Activations = append(st.Activations, a)
+			}
 		}
-		if level == install.LevelProject {
-			a.Scope, a.Project = "project", base
-		}
-		st.Activations = append(st.Activations, a)
 	}
 	if unusableRecord(st, h.Name(), level, base, home) {
 		return nil
