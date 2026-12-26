@@ -4,23 +4,24 @@
 
 The tester checks a pull request. It installs three agents (`tester`,
 `exploratory-tester`, `explorer`) and two skills (`pr-review`,
-`verification-before-completion`), plus a rules file and the `rig` permissions it
-needs. It works under the `solo` workflow and acts as `tester`. It works from the
+`verification-before-completion`), plus its rules, which are always loaded, and
+the `rig` permissions it needs. It works under the `solo` workflow and acts as `tester`. It works from the
 pull request, not from a task's stored state.
 
 ## Install
 
 ```
-rig-crew install tester
-rig-crew use tester --project <dir>
+rig-crew install tester [--harness <harness>]
+rig-crew use tester --project <dir> [--harness <harness>]
 ```
 
 `install` puts the pack in your home folder. `use` switches it on, for one
-project with `--project <dir>` or for your account with `--global`. Add
-`--dry-run` to see what either would do without writing. To have it for one
-session only, run `rig-crew run --profile tester -- claude` after `install`.
-The pack needs rig 0.6.0 or later. It lists agents, so it works in Claude Code
-and not yet in Codex.
+project with `--project <dir>` or for your account with `--global`. Give both
+commands the same harness, and add `--dry-run` to see what either would do
+without writing. To have it for one session only, run
+`rig-crew run --profile tester -- <command>` after `install`. The pack needs rig
+0.6.0 or later. It lists agents, so a harness that takes only packs without
+agents refuses it.
 
 ## A day with rig
 
