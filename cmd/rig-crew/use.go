@@ -466,8 +466,10 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 
 	var res install.Result
 	var reports []plan.Report
-	var globalPacks, hints, rest []string
+	var globalPacks, hints []string
+	var rest []unrecordedItem
 	var advice string
+	finder, finds := lookerOf(h)
 	recorded := "activation recorded, no files changed"
 	if *cmd.off {
 		recorded = "activation removed, no files changed"
@@ -488,7 +490,7 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		var before install.State
 		var readErr error
 		look := false
-		if _, ok := h.(unrecordedFinder); ok && *cmd.session == "" {
+		if finds && *cmd.session == "" {
 			before, readErr = install.ReadState(home, project)
 			look = readErr != nil || !unusableRecord(before, h.Name(), level, base, home)
 			var blocked error
@@ -509,10 +511,10 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 				st, readErr = install.ReadState(home, project)
 			}
 			if readErr != nil {
-				fmt.Fprintf(stderr, "rig-crew use: cannot check for copies that no record lists: %s\n", errText(readErr))
+				fmt.Fprintf(stderr, "rig-crew use: cannot check for %s that no record lists: %s\n", finder.what(), errText(readErr))
 			} else {
 				var found []plan.Report
-				rest, advice, found = leftBehind(st, h, level, base, owner, res, *cmd.dryRun)
+				rest, advice, found = leftBehind(st, finder, h.Name(), level, base, owner, res, *cmd.dryRun)
 				printReports(stderr, found)
 			}
 		}
@@ -600,7 +602,7 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if len(rest) == 0 {
 			return code
 		}
-		fmt.Fprintln(stderr, "rig-crew use: copies that no rig-crew record lists are still there:"+copyLines(rest, advice))
+		fmt.Fprintln(stderr, "rig-crew use: "+finder.what()+" that no rig-crew record lists are still there:"+itemLines(rest, advice))
 		return 1
 	}
 	if *cmd.json {

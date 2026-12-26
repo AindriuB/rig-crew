@@ -42,7 +42,7 @@ type statusOut struct {
 	Stale     []string       `json:"stale"`
 	Outdated  []outdatedOut  `json:"outdated"`
 	Sessions  []sessionOut   `json:"sessions"`
-	// Unrecorded are copies that no record lists.
+	// Unrecorded are copies, and settings entries with their files, that no record lists.
 	Unrecorded []unrecordedOut `json:"unrecorded,omitempty"`
 }
 
@@ -149,10 +149,10 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		fmt.Fprintln(stdout, o)
 	}
 	for _, u := range out.Unrecorded {
-		fmt.Fprintf(stdout, "unrecorded %s  harness %s\n", showText(u.Path), showName(u.Harness))
+		fmt.Fprintf(stdout, "unrecorded %s  harness %s%s\n", showText(u.Path), showName(u.Harness), entryList(u.Entries))
 	}
 	for _, a := range advices {
-		fmt.Fprintf(stdout, "unrecorded copies are in no rig-crew record; %s\n", a)
+		fmt.Fprintln(stdout, a)
 	}
 	for _, s := range out.Sessions {
 		fmt.Fprintf(stdout, "session %s: profiles %s  harness %s; %s, run: %s\n", showName(s.Name), showNames(s.Profiles), showName(s.Harness), sessionNote, showCommand(s.Command, "session name or harness", s.Name))

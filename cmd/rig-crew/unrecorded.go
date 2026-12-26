@@ -20,6 +20,76 @@ type unrecordedFinder interface {
 	Unrecorded(at harness.Folder, records []harness.Active, gone []string) (copies []string, advice string, reports []plan.Report)
 }
 
+// entriesFinder is a harness whose leftovers are entries in settings files,
+// which the home folder keeps elsewhere than a project does.
+type entriesFinder interface {
+	UnrecordedNoun() string
+	UnrecordedEntries(at harness.Folder, home bool, records []harness.Active, gone []string, rewritten map[string][]byte) (
+		paths []string, entries map[string][]string, advice string, reports []plan.Report)
+}
+
+// unrecordedItem is one thing no record lists: a folder or file, or a settings
+// file with the entries to remove from it.
+type unrecordedItem struct {
+	path    string
+	entries []string
+}
+
+type looker struct {
+	noun string // "" for copies
+	look func(at harness.Folder, home bool, records []harness.Active, gone []string, rewritten map[string][]byte) ([]unrecordedItem, string, []plan.Report)
+}
+
+// lookerOf asks h for either way of finding what no record lists.
+func lookerOf(h harness.Harness) (looker, bool) {
+	switch f := h.(type) {
+	case unrecordedFinder:
+		return looker{look: func(at harness.Folder, _ bool, records []harness.Active, gone []string, _ map[string][]byte) ([]unrecordedItem, string, []plan.Report) {
+			copies, advice, reports := f.Unrecorded(at, records, gone)
+			var items []unrecordedItem
+			for _, c := range copies {
+				items = append(items, unrecordedItem{path: c})
+			}
+			return items, advice, reports
+		}}, true
+	case entriesFinder:
+		return looker{noun: f.UnrecordedNoun(), look: func(at harness.Folder, home bool, records []harness.Active, gone []string, rewritten map[string][]byte) ([]unrecordedItem, string, []plan.Report) {
+			paths, entries, advice, reports := f.UnrecordedEntries(at, home, records, gone, rewritten)
+			var items []unrecordedItem
+			for _, p := range paths {
+				items = append(items, unrecordedItem{p, entries[p]})
+			}
+			return items, advice, reports
+		}}, true
+	}
+	return looker{}, false
+}
+
+func (l looker) what() string {
+	if l.noun == "" {
+		return "copies"
+	}
+	return l.noun
+}
+
+// entryList is entries, one to a line, below the path of their file.
+func entryList(entries []string) string {
+	var b strings.Builder
+	for _, e := range entries {
+		b.WriteString("\n    " + showText(e))
+	}
+	return b.String()
+}
+
+// itemLines lists items, and then says what to do with them.
+func itemLines(items []unrecordedItem, advice string) string {
+	var b strings.Builder
+	for _, i := range items {
+		b.WriteString(copyList([]string{i.path}) + entryList(i.entries))
+	}
+	return b.String() + "\n" + advice
+}
+
 // usersFinder is a harness that can tell which folders that the records there
 // list files in are now the user's own, and how to go on.
 type usersFinder interface {
@@ -40,8 +110,9 @@ func inManifest(a install.ActivationState, harnessName, level, project string) b
 	return a.Harness == harnessName && a.Scope == level && (level == install.LevelGlobal || sameDir(a.Project, project))
 }
 
-// unrecordedAt looks under base against every activation of h that st holds,
-// with the files of gone taken as removed. A harness that cannot tell finds nothing.
+// unrecordedAt looks under base for copies, against every activation of h that
+// st holds, with the files of gone taken as removed. A harness that cannot tell
+// finds nothing.
 func unrecordedAt(st install.State, h harness.Harness, base string, gone []string) ([]string, string, []plan.Report) {
 	finder, ok := h.(unrecordedFinder)
 	if !ok {
@@ -123,7 +194,7 @@ func usersBlockedUnread(st install.State, h harness.Harness, level, base, home s
 }
 
 // useBlocked is the refusal of use at a level where there is a user's folder in
-// a recorded place, or a copy that no record lists.
+// a recorded place, or something that no record lists.
 func useBlocked(st install.State, h harness.Harness, level, base, home string) ([]plan.Report, error) {
 	if unusableRecord(st, h.Name(), level, base, home) {
 		return nil, nil
@@ -131,22 +202,26 @@ func useBlocked(st install.State, h harness.Harness, level, base, home string) (
 	if err := usersBlocked(st, h, level, base); err != nil {
 		return nil, err
 	}
-	copies, advice, reports := unrecordedAt(st, h, base, nil)
-	if len(copies) == 0 {
+	l, ok := lookerOf(h)
+	if !ok {
+		return nil, nil
+	}
+	items, advice, reports := l.look(harness.Folder{Path: base, FS: os.DirFS(base)}, level == install.LevelGlobal, usableRecords(st, h.Name()), nil, nil)
+	if len(items) == 0 {
 		return reports, nil
 	}
-	return reports, ownLines("copies that no record read here lists are there, so nothing is changed:" + copyLines(copies, advice))
+	return reports, ownLines(l.what() + " that no record read here lists are there, so nothing is changed:" + itemLines(items, advice))
 }
 
 // leftBehind lists what use --off leaves at a level that no record lists. res is
 // what was, or on a dry run would be, removed for owner; st is read before that
 // on a dry run, and after it otherwise.
-func leftBehind(st install.State, h harness.Harness, level, base, owner string, res install.Result, dryRun bool) ([]string, string, []plan.Report) {
+func leftBehind(st install.State, l looker, harnessName, level, base, owner string, res install.Result, dryRun bool) ([]unrecordedItem, string, []plan.Report) {
 	var gone []string
 	if dryRun {
 		project := base
 		st.Activations = slices.DeleteFunc(slices.Clone(st.Activations), func(a install.ActivationState) bool {
-			return a.Owner == owner && inManifest(a, h.Name(), level, project)
+			return a.Owner == owner && inManifest(a, harnessName, level, project)
 		})
 		for _, a := range res.Actions {
 			if a.Kind == install.KindRemove {
@@ -154,13 +229,14 @@ func leftBehind(st install.State, h harness.Harness, level, base, owner string, 
 			}
 		}
 	}
-	return unrecordedAt(st, h, base, gone)
+	// res holds rewritten files on a dry run only.
+	return l.look(harness.Folder{Path: base, FS: os.DirFS(base)}, level == install.LevelGlobal, usableRecords(st, harnessName), gone, res.Rewritten)
 }
 
 // reportUnrecorded prints, for run, one report for each folder of the session
-// that holds copies that no record lists.
+// that holds something that no record lists.
 func reportUnrecorded(stderr io.Writer, h harness.Harness, st install.State, req harness.ActivationRequest) error {
-	finder, ok := h.(unrecordedFinder)
+	l, ok := lookerOf(h)
 	if !ok {
 		if h.Traits().CopiesPacks {
 			return fmt.Errorf("cannot check for copies that no record lists, for harness %q", h.Name())
@@ -171,19 +247,23 @@ func reportUnrecorded(stderr io.Writer, h harness.Harness, st install.State, req
 	bases := slices.DeleteFunc(slices.Clone(req.Folders), func(f harness.Folder) bool { return sameDir(f.Path, home) })
 	bases = append(bases, harness.Folder{Path: home, FS: os.DirFS(home)})
 	for _, at := range bases {
-		copies, _, reports := finder.Unrecorded(at, req.Above, nil)
+		items, _, reports := l.look(at, at.Path == home, req.Above, nil, nil)
 		printReports(stderr, reports)
-		if len(copies) == 0 {
+		if len(items) == 0 {
 			continue
 		}
 		command := offCommand(install.LevelProject, at.Path, h.Name())
 		if at.Path == home {
 			command = offCommand(install.LevelGlobal, "", h.Name())
 		}
+		holds := "skill copies that no record run reads lists, and they are switched off for this session"
+		if l.noun != "" {
+			holds = l.noun + " that no record run reads lists; this session switches off those of packs it does not use, and permissions there still apply"
+		}
 		// run reads listed records only, and cannot say that no record lists them.
-		fmt.Fprintf(stderr, "report unrecorded-copies: %s holds skill copies that no record run reads lists, and they are switched off for this session; "+
+		fmt.Fprintf(stderr, "report unrecorded-copies: %s holds %s; "+
 			"this command removes what rig-crew recorded there and then lists what is left, or says why it cannot: %s\n",
-			showText(at.Path), showCommand(command, "project path", at.Path))
+			showText(at.Path), holds, showCommand(command, "project path", at.Path))
 	}
 	return nil
 }
@@ -192,6 +272,8 @@ type unrecordedOut struct {
 	Project string `json:"project,omitempty"`
 	Harness string `json:"harness"`
 	Path    string `json:"path"`
+	// Entries are what to remove from the file at Path.
+	Entries []string `json:"entries,omitempty"`
 }
 
 // listedProjects are the projects on the global list, which may hold no
@@ -208,7 +290,7 @@ func listedProjects(home string) []string {
 }
 
 // statusUnrecorded looks in the home folder and in each listed project, or in
-// project alone when one is given. It also gives the advice of each harness.
+// project alone when one is given. It also gives the advice line of each harness.
 func statusUnrecorded(d deps, home, project string, st install.State, stderr io.Writer) ([]unrecordedOut, []string) {
 	projects := listedProjects(home)
 	if project != "" {
@@ -222,18 +304,25 @@ func statusUnrecorded(d deps, home, project string, st install.State, stderr io.
 		if err != nil {
 			continue
 		}
+		l, ok := lookerOf(h)
+		if !ok {
+			continue
+		}
 		for _, p := range append([]string{""}, slices.Compact(projects)...) {
 			base := p
 			if p == "" {
 				base = home
+			} else if l.noun != "" && sameDir(p, home) {
+				continue // the home folder has its own settings file, looked at already
 			}
-			copies, advice, reports := unrecordedAt(st, h, base, nil)
+			items, advice, reports := l.look(harness.Folder{Path: base, FS: os.DirFS(base)}, p == "", usableRecords(st, name), nil, nil)
 			printReports(stderr, reports)
-			for _, c := range copies {
-				out = append(out, unrecordedOut{p, name, c})
+			for _, i := range items {
+				out = append(out, unrecordedOut{p, name, i.path, i.entries})
 			}
-			if len(copies) > 0 && !slices.Contains(advices, advice) {
-				advices = append(advices, advice)
+			line := "unrecorded " + l.what() + " are in no rig-crew record; " + advice
+			if len(items) > 0 && !slices.Contains(advices, line) {
+				advices = append(advices, line)
 			}
 		}
 	}
