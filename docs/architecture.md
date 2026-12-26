@@ -80,9 +80,8 @@ catalog ──> harness.Render(role, scope) ──> Plan ──> install.Apply
 - **Render is pure.** It reads the catalog and returns a `Plan`: files to own,
   entries to merge into shared files, environment, and *reports* (anything the
   harness cannot express, such as a rig deny it cannot enforce). It never
-  touches the disk. One exception: the Codex adapter follows links on the real
-  disk when it compares paths, those of skills among them. Golden tests run on
-  it per role × harness.
+  writes. When it renders an activation, an adapter may look at the real disk
+  to compare paths, following links. Golden tests run on it per role × harness.
 - **Install is the only writer.** It compares the plan with the manifest and
   the disk, stops on conflict, then writes.
 
