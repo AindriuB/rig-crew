@@ -250,9 +250,7 @@ func outdated(ctx context.Context, d deps, home string, st install.State, used s
 			err = fmt.Errorf("the record %s was made for another folder or home; rig-crew use there tells what to clear",
 				filepath.Join(a.Project, ownState, "manifest.json"))
 		case err == nil:
-			// A moved project's record is to be written whatever else is.
 			changed, err = wouldChange(ctx, d, c, home, st, a, off)
-			changed = changed || a.Moved
 		}
 		o := outdatedOut{Level: a.Level, Project: a.Project, Profiles: a.Profiles}
 		switch {

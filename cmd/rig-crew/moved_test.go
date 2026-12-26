@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -383,6 +384,50 @@ func TestMoved_DryRunIsTheSame(t *testing.T) {
 	}
 }
 
+// Rows 4, 5 and 7: as today.
+func TestMoved_DryRunAsToday(t *testing.T) {
+	for _, h := range bothHarnesses {
+		other := map[string]string{"claude": "codex", "codex": "claude"}[h]
+		for row, make := range map[string]func(t *testing.T) *moved{
+			"4": func(t *testing.T) *moved {
+				m := newMoved(t, h)
+				editGlobalList(t, m.env)
+				return m
+			},
+			"5": func(t *testing.T) *moved { return newMoved(t, h) },
+			"7": func(t *testing.T) *moved { return newMoved(t, other) },
+		} {
+			for _, off := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, row %s, off %v", h, row, off), func(t *testing.T) {
+					m := make(t)
+					args := useArgs(h, m.from, "")
+					if off {
+						args = offArgs(h, m.from)
+					}
+					m.to = m.from
+					if code := m.sameAsDry(t, args); code != 0 {
+						t.Fatalf("code=%d", code)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The refusals of a project that did not move see the recorded copies of a moved one.
+func TestMoved_UsersFolderStillRefused(t *testing.T) {
+	m := movedProject(t, "codex")
+	remove(t, copied(m.to, "tech-shape", ownMark))
+	for _, args := range [][]string{useArgs("codex", m.to, ""), offArgs("codex", m.to)} {
+		for _, extra := range [][]string{nil, {"--dry-run"}} {
+			errs := m.refused(t, 1, []string{"now your own"}, append(slices.Clone(args), extra...)...)
+			if got := listedPaths(errs); !slices.Equal(got, []string{copied(m.to, "tech-shape")}) {
+				t.Fatalf("listed %q", got)
+			}
+		}
+	}
+}
+
 // follow does what the by-hand message says and nothing else.
 func (m *moved) follow(t *testing.T, errs string) {
 	t.Helper()
@@ -542,9 +587,11 @@ func TestMoved_ClearByHandThenUse(t *testing.T) {
 				make(t, m)
 				before := m.all(t)
 				for _, args := range [][]string{useArgs(h, m.to, ""), offArgs(h, m.to)} {
-					code, _, errs := m.run(args...)
-					if code != 1 || strings.Contains(errs, "move the record file") {
-						t.Fatalf("%v: code=%d err=%q", args, code, errs)
+					for _, extra := range [][]string{nil, {"--dry-run"}} {
+						code, _, errs := m.run(append(slices.Clone(args), extra...)...)
+						if code != 1 || strings.Contains(errs, "move the record file") {
+							t.Fatalf("%v %v: code=%d err=%q", args, extra, code, errs)
+						}
 					}
 				}
 				if !reflect.DeepEqual(before, m.all(t)) {
@@ -574,10 +621,14 @@ func TestMoved_WhereTheOldFolderIs(t *testing.T) {
 				old = snapshot(t, m.from)
 			}
 			if off {
-				m.ok(t, offArgs(h, m.to)...)
+				if code := m.sameAsDry(t, offArgs(h, m.to)); code != 0 {
+					t.Fatalf("off: code=%d", code)
+				}
 				m.off(t, m.to)
 			} else {
-				m.ok(t, useArgs(h, m.to, "")...)
+				if code := m.sameAsDry(t, useArgs(h, m.to, "")); code != 0 {
+					t.Fatalf("use: code=%d", code)
+				}
 				if rec := records(t, m.to)[ownerOf(h)]; rec["project"] != m.to {
 					t.Errorf("record names %v", rec["project"])
 				}
@@ -593,7 +644,7 @@ func TestMoved_WhereTheOldFolderIs(t *testing.T) {
 	// stops checks a refusal of both commands that gives no by-hand advice.
 	stops := func(t *testing.T, h string, m *moved, path string) {
 		t.Helper()
-		for _, args := range [][]string{useArgs(h, m.to, ""), offArgs(h, m.to)} {
+		for _, args := range [][]string{useArgs(h, m.to, ""), offArgs(h, m.to), append(useArgs(h, m.to, ""), "--dry-run"), append(offArgs(h, m.to), "--dry-run")} {
 			code, out, errs := m.run(args...)
 			if code != 1 || out != "" || !strings.Contains(errs, path) || strings.Contains(errs, "move the record file") {
 				t.Fatalf("%v: code=%d out=%q err=%q", args, code, out, errs)
