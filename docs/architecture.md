@@ -64,6 +64,7 @@ adapter registered by name; that is the only extension that needs code.
 | `internal/plan` | the `Plan` type a harness returns and install applies |
 | `internal/harness` | port: `Harness` turns (catalog, role, scope) into a `Plan`; it reads its own `harnesses/<h>/` folder |
 | `internal/harness/claude` | adapter, v1 |
+| `internal/harness/codex` | adapter for the Codex CLI, for packs without agents |
 | `internal/harness/fake` | adapter for tests |
 | `internal/install` | applies a `Plan` to disk: manifest, merges, conflicts, dry-run, uninstall |
 | `internal/rigcli` | runs `rig version` and `rig workflow validate` as subprocesses |
@@ -79,7 +80,9 @@ catalog ──> harness.Render(role, scope) ──> Plan ──> install.Apply
 - **Render is pure.** It reads the catalog and returns a `Plan`: files to own,
   entries to merge into shared files, environment, and *reports* (anything the
   harness cannot express, such as a rig deny it cannot enforce). It never
-  touches the disk. Golden tests run on it per role × harness.
+  touches the disk. One exception: the Codex adapter follows links on the real
+  disk when it compares paths, those of skills among them. Golden tests run on
+  it per role × harness.
 - **Install is the only writer.** It compares the plan with the manifest and
   the disk, stops on conflict, then writes.
 
@@ -102,13 +105,13 @@ Borrowed from kiro-kit's installer: exactly one of `--global` or
 Where a role lands (surveyed 2026-11-25 from each harness's current docs;
 recheck when an adapter is planned, as these formats move quickly):
 
-| Piece | Claude Code (v1) | Kiro (next) | Codex (later) |
+| Piece | Claude Code (v1) | Kiro (next) | Codex |
 |---|---|---|---|
-| Agents | `{~,.}/.claude/agents/<n>.md`, YAML front matter; project shadows global | `{~,.}/.kiro/agents/<n>.json`; project shadows global | `{~,.}/.codex/agents/<n>.toml` |
-| Rules | `{~,.}/.claude/rules/rig-crew-<role>.md`, owned whole | `{~,.}/.kiro/steering/rig-crew-<role>.md`, owned whole | `AGENTS.md`, one delimited block |
-| Skills and commands | `{~,.}/.claude/skills/<n>/SKILL.md`; global shadows project | `{~,.}/.kiro/skills/<n>/SKILL.md` | `~/.agents/skills/`, `.agents/skills/` |
-| rig allow/deny | `permissions.allow/deny` as `Bash(rig task move *)`; deny wins across scopes; enforced | `permissions.rules` inside each agent file | `.codex/rules/*.rules`, `prefix_rule`; experimental |
-| `RIG_WORKFLOW`, `RIG_ACTOR` | settings `env` | none documented: print `export` lines | `config.toml` `shell_environment_policy.set` |
+| Agents | `{~,.}/.claude/agents/<n>.md`, YAML front matter; project shadows global | `{~,.}/.kiro/agents/<n>.json`; project shadows global | none yet; a pack with agents is refused |
+| Rules | `{~,.}/.claude/rules/rig-crew-<role>.md`, owned whole | `{~,.}/.kiro/steering/rig-crew-<role>.md`, owned whole | the role's entry skill, `rig-crew-<role>`; `run` passes the always-on steering as `developer_instructions` |
+| Skills and commands | `{~,.}/.claude/skills/<n>/SKILL.md`; global shadows project | `{~,.}/.kiro/skills/<n>/SKILL.md` | copied by `use` to `~/.agents/skills/` or the project's `.agents/skills/` |
+| rig allow/deny | `permissions.allow/deny` as `Bash(rig task move *)`; deny wins across scopes; enforced | `permissions.rules` inside each agent file | not enforced, and reported |
+| `RIG_WORKFLOW`, `RIG_ACTOR` | settings `env` | none documented: print `export` lines | set by `run` through `shell_environment_policy.set`; otherwise named in the entry skill |
 
 Claude Code settings go to `~/.claude/settings.json` at `--global` and to
 `.claude/settings.local.json` at `--project`: `RIG_WORKFLOW` is an absolute
@@ -120,20 +123,19 @@ adapter targets V3 and records the engine in the manifest.
 
 ## Ownership and safety
 
-- **Manifest.** Each scope's harness directory holds a rig-crew manifest
-  listing every file it owns with its content hash, and every entry it merged
-  into a shared file.
+- **Manifest.** A rig-crew manifest lists every file it owns with its content
+  hash, and every entry it merged into a shared file. `install --role` keeps
+  one in each scope's harness directory. The pack commands keep one in
+  `~/.rig-crew/` and one in each project's `.rig-crew/`.
 - **Owned files** (agents, skills, rules files) are written whole and hashed
   with SHA-256. An owned file whose hash no longer matches, or an unowned file
   at that path that differs from what we would write, stops the operation
   with the full list of paths. An unowned file that is already byte-identical
   is adopted. There is no `--force` in v1. Customisations belong in separately
   named files the installer never owns.
-- **Shared files** are merged, never replaced. Settings (JSON, and later
-  TOML): each added allow/deny entry and env key is recorded and removed on
-  uninstall, nothing else. A rules file only a harness's single instructions
-  file can hold (Codex `AGENTS.md`) gets one delimited block per role, hashed
-  like an owned file.
+- **Shared files** are merged, never replaced. Settings (JSON): each added
+  allow/deny entry and env key is recorded and removed on uninstall, nothing
+  else. rig-crew writes nothing in `AGENTS.md` or `~/.codex`.
 - **Writes are guarded.** An install takes an exclusive lock file in the
   scope, refuses symlinks and junctions on every path it touches, re-checks the
   manifest and each target under the lock, writes atomically, and rolls back
@@ -141,6 +143,18 @@ adapter targets V3 and records the engine in the manifest.
 - **Idempotent.** A second identical run changes nothing and says so.
 - **No tokens.** rig-crew never reads or writes credentials. `rig login` and
   the tracker's own token setup stay the user's job.
+- **Records per harness.** An activation is what `use` switches on for the home
+  folder or a project, and `run` for one session. Each harness has its own
+  record for the home folder and for each project, so Claude Code and Codex can
+  be active side by side and are switched off one by one.
+- **The mark.** Each skill folder that `use` copies for Codex holds a hidden
+  file, `.rig-crew-copy`, that says rig-crew made it. If the record of such a
+  copy is lost, the mark lets `run` keep the copy out of the session, and lets
+  `use` and `status` name it.
+- **A moved project.** `use` and `use --off` take over the record of a project
+  folder that was moved, but only if the user's own list has the old folder and
+  no record is left there. Otherwise they change nothing. They say what to
+  clear by hand, or why the old folder could not be checked.
 
 ## rig integration
 
@@ -152,7 +166,9 @@ adapter targets V3 and records the engine in the manifest.
 - **Shared workflow file.** Several scopes may use one workflow file. The
   workflow manifest in `~/.rig/workflows/` records which scopes reference it;
   it is overwritten only when unmodified and removed when the last one
-  uninstalls.
+  uninstalls. `use` and `run` also refuse to replace it with other content
+  while another activation uses it, and name each one with its `use --off`
+  command. The only user may update it.
 - **Minimum rig.** `install` checks `rig version`: 0.5.0 for `solo` and the
   developer and tester roles; 0.6.0 for `team` and the product-owner and
   scrum-master roles.
