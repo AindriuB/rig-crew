@@ -86,7 +86,7 @@ func (h *Harness) RenderActivation(_ *catalog.Catalog, req harness.ActivationReq
 		p.Root, p.StateDir = filepath.Join(req.Scope.Base, ".claude"), filepath.Join(req.Scope.Base, stateDir)
 		settings = "settings.local.json"
 	case levelSession:
-		return sessionPlan(p, req, enabled, allow, deny, env)
+		return sessionPlan(h, p, req, enabled, allow, deny, env)
 	default:
 		return plan.Plan{}, fmt.Errorf("claude: unknown activation level %q", req.Level)
 	}
@@ -139,7 +139,7 @@ func enabledPlugins(req harness.ActivationRequest) (map[string]bool, error) {
 }
 
 // sessionPlan writes one settings file that is passed to the harness on start.
-func sessionPlan(p plan.Plan, req harness.ActivationRequest, enabled map[string]bool, allow, deny []string, env map[string]string) (plan.Plan, error) {
+func sessionPlan(h *Harness, p plan.Plan, req harness.ActivationRequest, enabled map[string]bool, allow, deny []string, env map[string]string) (plan.Plan, error) {
 	name := req.SessionName
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return plan.Plan{}, fmt.Errorf("claude: session name %q is not a file name", name)
@@ -166,6 +166,7 @@ func sessionPlan(p plan.Plan, req harness.ActivationRequest, enabled map[string]
 			Message: "Claude adds the session's steering beside your instructions, so replacing them has no effect",
 		})
 	}
+	switchOffUnrecorded(h, req, enabled)
 	type permissions struct {
 		Allow []string `json:"allow"`
 		Deny  []string `json:"deny"`
@@ -181,6 +182,25 @@ func sessionPlan(p plan.Plan, req harness.ActivationRequest, enabled map[string]
 	}
 	p.Files = []plan.File{{Path: filepath.Join(p.Root, "sessions", name+".json"), Data: data}}
 	return p, nil
+}
+
+// switchOffUnrecorded turns off, for the session, each plugin that a settings
+// file has on and no record has. The caller reports them.
+func switchOffUnrecorded(h *Harness, req harness.ActivationRequest, enabled map[string]bool) {
+	home := req.Scope.Home
+	off := func(at harness.Folder, isHome bool) {
+		for _, key := range unrecordedPlugins(h, at, isHome, req.Above) {
+			if _, has := enabled[key]; !has {
+				enabled[key] = false
+			}
+		}
+	}
+	for _, at := range req.Folders {
+		if !same(at.Path, home) {
+			off(at, false)
+		}
+	}
+	off(harness.Folder{Path: home, FS: req.HomeFS}, true)
 }
 
 // pathsRules writes each paths steering file as a rules file at project or

@@ -342,6 +342,14 @@ func run(ctx context.Context, j job, opts Options) (Result, error) {
 	if res.Actions == nil {
 		res.Actions = []Action{}
 	}
+	if opts.DryRun {
+		res.Rewritten = map[string][]byte{}
+		for _, o := range out.ops {
+			if !o.remove {
+				res.Rewritten[o.path] = o.data
+			}
+		}
+	}
 	if opts.DryRun || len(out.ops) == 0 {
 		return res, nil
 	}

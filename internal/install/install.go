@@ -51,6 +51,8 @@ type Action struct {
 type Result struct {
 	Actions []Action `json:"actions"`
 	Changed bool     `json:"changed"`
+	// Rewritten holds, on a dry run only, what each written file would hold.
+	Rewritten map[string][]byte `json:"-"`
 }
 
 type Conflict struct {

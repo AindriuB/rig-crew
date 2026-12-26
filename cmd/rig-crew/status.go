@@ -149,10 +149,10 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		fmt.Fprintln(stdout, o)
 	}
 	for _, u := range out.Unrecorded {
-		fmt.Fprintf(stdout, "unrecorded %s  harness %s\n", showText(u.Path), showName(u.Harness))
+		fmt.Fprintf(stdout, "unrecorded %s  harness %s%s\n", showText(u.Path), showName(u.Harness), entryList(u.Entries))
 	}
 	for _, a := range advices {
-		fmt.Fprintf(stdout, "unrecorded copies are in no rig-crew record; %s\n", a)
+		fmt.Fprintln(stdout, a)
 	}
 	for _, s := range out.Sessions {
 		fmt.Fprintf(stdout, "session %s: profiles %s  harness %s; %s, run: %s\n", showName(s.Name), showNames(s.Profiles), showName(s.Harness), sessionNote, showCommand(s.Command, "session name or harness", s.Name))
