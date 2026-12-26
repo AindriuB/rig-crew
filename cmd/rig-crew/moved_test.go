@@ -496,6 +496,12 @@ var unproven = map[string]func(t *testing.T, m *moved, h string){
 		other := t.TempDir()
 		editRecord(t, m.to, h, func(rec map[string]any) { rec["home"] = other })
 	},
+	// Its files are under this folder, and still it accounts for none of them.
+	"another home, not moved": func(t *testing.T, m *moved, h string) {
+		m.to = m.from
+		other := t.TempDir()
+		editRecord(t, m.from, h, func(rec map[string]any) { rec["home"] = other })
+	},
 	"a root elsewhere": func(t *testing.T, m *moved, h string) {
 		m.move(t)
 		editRecord(t, m.to, h, func(rec map[string]any) {
@@ -523,7 +529,7 @@ func TestMoved_ClearByHandThenUse(t *testing.T) {
 					errs := m.refusedByHand(t, h)
 					// A sound record of the other harness is switched off first.
 					var want []string
-					sound := len(with) == 2 && (name == "another home" || name == "a root elsewhere")
+					sound := len(with) == 2 && (strings.HasPrefix(name, "another home") || name == "a root elsewhere")
 					if sound {
 						want = []string{"rig-crew " + strings.Join(append([]string{"use", "--off", "--project", quoteArg(m.to)}, flagOf(other)...), " ")}
 					}
@@ -998,7 +1004,7 @@ func TestMoved_Status(t *testing.T) {
 				if !strings.Contains(out, recordFile(m.to)) {
 					t.Fatalf("status: %s", out)
 				}
-				if name != "another home" && !strings.Contains(out, "recorded for "+m.from) {
+				if !strings.HasPrefix(name, "another home") && !strings.Contains(out, "recorded for "+m.from) {
 					t.Fatalf("status: %s", out)
 				}
 				// Doing what it says: use there, and then what use says.
