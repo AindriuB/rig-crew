@@ -17,13 +17,14 @@
       "task show",
       "task list",
       "task set",
-      "task move",
       "finding list",
       "note list",
       "workflow show",
       "finding add"
     ],
-    "deny": []
+    "deny": [
+      "task finish"
+    ]
   },
   "shell": {
     "allow": []

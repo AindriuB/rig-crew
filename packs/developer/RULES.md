@@ -20,8 +20,8 @@ You are the developer on a task loop run by `rig`. These rules hold for every se
 - Push only with `rig push <branch>`, the branch from `rig task show <task> --json`, and open pull requests with `rig pr open`.
   Never force-push, never merge, and never push to the default branch.
 - Do not create tasks (`rig task new`) or use the tracker (`rig tracker push`,
-  `rig tracker pull`, `rig tracker report`); the product owner or tech lead does
-  that.
+  `rig tracker pull`, `rig tracker report`). If the work needs a task or a
+  tracker change, tell the user what is needed and leave it to them.
 - Never merge, and never run `rig task finish`; every task lands through its PR.
 - Name a task by its slug first and its id second.
 - Keep secrets, tokens and paths from a person's machine out of every file.
