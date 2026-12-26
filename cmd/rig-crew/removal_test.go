@@ -44,6 +44,8 @@ func (c *codexRun) bareProfile(t *testing.T) {
 }
 
 func TestRemoval_RunAgainAfterAKill(t *testing.T) {
+	keepsTheUsers(t)
+
 	commands := map[string][]string{"off": {"use", "--off"}, "use": {"use", "bare"}}
 	for _, level := range []string{"project", "global"} {
 		for name, command := range commands {
@@ -182,5 +184,107 @@ func TestRemoval_RunAgainAfterAKill(t *testing.T) {
 				t.Fatalf("got %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// puts replace a recorded folder with something of the user's, and give the
+// check that it is still there.
+var puts = map[string]func(t *testing.T, e *env, at string) func(){
+	"a file": func(t *testing.T, e *env, at string) func() {
+		removeAll(t, at)
+		writeFile(t, at, "mine")
+		return func() {
+			t.Helper()
+			if b, err := os.ReadFile(at); string(b) != "mine" {
+				t.Errorf("the file at %s: %q, %v", at, b, err)
+			}
+		}
+	},
+	"a link to nothing": func(t *testing.T, e *env, at string) func() {
+		removeAll(t, at)
+		return linked(t, e, filepath.Join(t.TempDir(), "gone"), at)
+	},
+	// The folders are there and no file is, so the pruning reaches a link at a
+	// parent too.
+	"a link to empty folders": func(t *testing.T, e *env, at string) func() {
+		target := t.TempDir()
+		for p, data := range snapshot(t, at) {
+			if data == "<dir>" {
+				if err := os.MkdirAll(target+strings.TrimPrefix(p, at), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		removeAll(t, at)
+		return linked(t, e, target, at)
+	},
+}
+
+func removeAll(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func linked(t *testing.T, e *env, target, at string) func() {
+	t.Helper()
+	e.symlink(t, target, at)
+	return func() {
+		t.Helper()
+		if got, err := os.Readlink(at); got != target {
+			t.Errorf("the link at %s: to %q, %v", at, got, err)
+		}
+	}
+}
+
+// keepsTheUsers has the cases of a file or a link that stands where a recorded
+// folder or one of its parents was. A command may remove or refuse. Only
+// Windows reads a path below a file as gone.
+func keepsTheUsers(t *testing.T) {
+	for kind, put := range puts {
+		for _, place := range [][]string{{"discover"}, nil} {
+			for _, command := range [][]string{{"use", "--off"}, {"use", "bare"}} {
+				name := strings.Join(append([]string{"codex", strings.Join(command, " "), kind, "at skills"}, place...), " ")
+				t.Run(name, func(t *testing.T) {
+					c := newCodexRun(t)
+					c.bareProfile(t)
+					c.activate(t, "product-owner", c.repo)
+					kept := put(t, c.env, copied(c.repo, place...))
+					c.run(append(append(slices.Clone(command), "--harness", "codex"), where(c.repo)...)...)
+					kept()
+				})
+			}
+		}
+
+		for _, place := range []string{"rules/rig-crew", "rules"} {
+			for _, command := range [][]string{{"use", "--off"}, {"use", "other"}} {
+				t.Run(strings.Join([]string{"claude", strings.Join(command, " "), kind, "at", place}, " "), func(t *testing.T) {
+					e := claudeEnv(t)
+					e.use(t, "lead", e.proj)
+					kept := put(t, e, filepath.Join(e.proj, ".claude", filepath.FromSlash(place)))
+					e.run(append(slices.Clone(command), e.at(e.proj)...)...)
+					kept()
+				})
+			}
+		}
+
+		// uninstall removes the skills of a role, not the rules folder.
+		for h, role := range map[string]struct{ name, workflow, root, skill string }{
+			"claude": {"developer", "solo", ".claude", "loop-task"},
+			"codex":  {"product-owner", "team-handoff", ".agents", "discover"},
+		} {
+			for _, place := range [][]string{{role.skill}, nil} {
+				name := strings.Join(append([]string{h, "uninstall", kind, "at skills"}, place...), " ")
+				t.Run(name, func(t *testing.T) {
+					e := newCodexEnv(t)
+					args := []string{"--role", role.name, "--harness", h, "--project", e.proj}
+					e.ok(t, append([]string{"install", "--workflow", role.workflow}, args...)...)
+					kept := put(t, e, filepath.Join(append([]string{e.proj, role.root, "skills"}, place...)...))
+					e.run(append([]string{"uninstall"}, args...)...)
+					kept()
+				})
+			}
+		}
 	}
 }

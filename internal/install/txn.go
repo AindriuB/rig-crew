@@ -414,6 +414,10 @@ func run(ctx context.Context, j job, opts Options) (Result, error) {
 	}
 	for _, p := range out.prune {
 		for d := filepath.Dir(p); d != out.root && strings.HasPrefix(d, out.root); d = filepath.Dir(d) {
+			// os.Remove would also delete a file or a link the user put here.
+			if fi, err := os.Lstat(d); err != nil || !fi.IsDir() {
+				break
+			}
 			if os.Remove(d) != nil { // not empty: stop
 				break
 			}

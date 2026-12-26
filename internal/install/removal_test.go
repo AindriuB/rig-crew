@@ -153,3 +153,68 @@ func TestRemoval_KilledPartWay(t *testing.T) {
 		})
 	}
 }
+
+// Something of the user's takes a folder's place after the files are read, just
+// before the record is written: the pruning of empty folders leaves it.
+func TestRemoval_PrunesOnlyRealFolders(t *testing.T) {
+	// link leads to target; the check is that it still does.
+	link := func(t *testing.T, target, at string) func() {
+		if err := os.Symlink(target, at); err != nil {
+			t.Skipf("cannot make a symlink: %v", err)
+		}
+		return func() {
+			if got, err := os.Readlink(at); got != target {
+				t.Errorf("the link at %s: to %q, %v", at, got, err)
+			}
+		}
+	}
+	for kind, put := range map[string]func(t *testing.T, at string) func(){
+		"a file": func(t *testing.T, at string) func() {
+			if err := os.WriteFile(at, []byte("mine"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if b, err := os.ReadFile(at); string(b) != "mine" {
+					t.Errorf("the file at %s: %q, %v", at, b, err)
+				}
+			}
+		},
+		"a link to nothing": func(t *testing.T, at string) func() {
+			return link(t, filepath.Join(t.TempDir(), "gone"), at)
+		},
+		// It has the folders below, so the pruning reaches the link itself.
+		"a link to empty folders": func(t *testing.T, at string) func() {
+			target := t.TempDir()
+			for _, d := range []string{"refs", "a/refs", "b"} {
+				if err := os.MkdirAll(filepath.Join(target, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return link(t, target, at)
+		},
+	} {
+		for _, place := range []string{"skills/a/refs", "skills/a", "skills"} {
+			t.Run(kind+" at "+place, func(t *testing.T) {
+				e := newEnv(t)
+				e.apply(e.v2Project("pack-a", removalFiles, "project"))
+				at := filepath.Join(e.proj(), ".claude", filepath.FromSlash(place))
+				var kept func()
+				_, err := Remove(context.Background(), e.home, filepath.Join(e.proj(), ".rig-crew"), "pack-a", Options{
+					beforeWrite: func(p string) error {
+						if kept == nil && filepath.Base(filepath.Dir(p)) == ".rig-crew" {
+							if err := os.RemoveAll(at); err != nil {
+								t.Fatal(err)
+							}
+							kept = put(t, at)
+						}
+						return nil
+					},
+				})
+				if err != nil || kept == nil {
+					t.Fatalf("not replaced: %v", err)
+				}
+				kept()
+			})
+		}
+	}
+}
