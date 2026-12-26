@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -72,8 +73,14 @@ var (
 	handcheckCodexComment  = regexp.MustCompile(`(^|\s)#`)
 	handcheckCodexReserved = regexp.MustCompile(`(^|[\s;&|(])(path|status)=|\b(for|read)\s+(-\w+\s+)*(path|status)\b`)
 	handcheckCodexRm       = regexp.MustCompile(`(^|\s)rm(\s|$)`)
+	handcheckCodexAnyRm    = regexp.MustCompile(`(^|[^\w.-])rm($|[^\w.-])`)
 	handcheckCodexAbsolute = regexp.MustCompile(`(^|[\s"'=<>])(~|/[^\s"'/])[^\s"']*`)
-	handcheckCodexStart    = regexp.MustCompile(`(?:^rcc_run (?:"[^"]*"|\S+)|\s--) codex(\s.*)?$`)
+	// What the page has no need of, in quoted text too: a shell in a shell,
+	// eval, and a command behind a backslash.
+	handcheckCodexHidden = regexp.MustCompile(`\b(ba|z|da|k)?sh\s+(-\S+\s+)*-[a-zA-Z]*c\b|\beval\b|(^|[\s;&|(])\\[A-Za-z]`)
+	handcheckCodexHome   = regexp.MustCompile(`\$\{?HOME\b`)
+	// A word of a command, or a run of the shell's operators.
+	handcheckCodexWord = regexp.MustCompile(`(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\;&|<>()])+|[;&|<>()]+`)
 )
 
 // handcheckCodexProblems says what in the page could harm or is not said. A
@@ -86,7 +93,8 @@ func handcheckCodexProblems(page string) []string {
 		if b.info != "sh" && b.info != "sh model" {
 			add("block %d is marked %q, not sh or sh model", i+1, b.info)
 		}
-		for _, line := range strings.Split(strings.TrimRight(b.text, "\n"), "\n") {
+		lines := strings.Split(strings.TrimRight(b.text, "\n"), "\n")
+		for _, line := range lines {
 			bad := func(why string) { add("block %d, %s: %s", i+1, why, line) }
 			if line == handcheckCodexAppLine && i == 0 {
 				app++
@@ -111,19 +119,33 @@ func handcheckCodexProblems(page string) []string {
 			if strings.Contains(line, "../") || strings.Contains(line, "/..") {
 				bad("a path that goes up")
 			}
-			if handcheckCodexRm.MatchString(bare) && !handcheckCodexSafeRm(line) {
+			if handcheckCodexHidden.MatchString(line) {
+				bad("a command that the checks cannot read")
+			}
+			if handcheckCodexAnyRm.MatchString(line) && !handcheckCodexSafeRm(line) {
 				bad("rm of something that is not a literal path in the check folder")
 			}
-			if m := handcheckCodexStart.FindStringSubmatch(line); m != nil && b.info != "sh model" && !handcheckCodexNoModel(line, m[1], b.prose) {
+			free, session := handcheckCodexStarts(line, b.prose)
+			if !free && b.info != "sh model" {
 				bad("a model step that is not marked sh model")
+			}
+			// bash 3.2 types the next line into an open session.
+			if session && len(lines) > 1 {
+				bad("a session in a block with other lines")
 			}
 			if i > 0 && !handcheckCodexGuarded(bare) {
 				bad("a command that does not go through the guard")
 			}
-			if i > 0 && strings.Contains(line, "$HOME") {
+			if i > 0 && handcheckCodexHome.MatchString(line) {
 				bad("the home folder after the first block")
 			}
+			if i > 0 && (strings.ContainsRune(line, '`') || strings.Contains(line, "$(")) {
+				bad("a command inside a command")
+			}
 		}
+	}
+	if strings.Contains("\n"+page, "\n~~~") {
+		add("a fence that is not ```")
 	}
 	if app != 1 {
 		add("the first block needs the line that puts the app's codex on PATH, once")
@@ -161,15 +183,38 @@ func handcheckCodexSafeRm(line string) bool {
 	return named > 0
 }
 
-// handcheckCodexNoModel reports that this start of codex cannot call the model.
-func handcheckCodexNoModel(line, args, prose string) bool {
-	args = strings.TrimSpace(args)
-	switch {
-	case strings.Contains(args, "debug prompt-input"), args == "--version", args == "logout", strings.Contains(line, " run --dry-run "):
-		return true
+// handcheckCodexStarts looks at every word codex that the line runs. free says
+// that none can call the model, session that one takes over the terminal.
+func handcheckCodexStarts(line, prose string) (free, session bool) {
+	free = true
+	words := handcheckCodexWord.FindAllString(line, -1)
+	if len(words) > 1 && words[0] == "command" && words[1] == "-v" {
+		return free, false
 	}
-	// An open session in which nothing is typed but a slash command.
-	return args == "" && strings.Contains(prose, "Send no message")
+	for i, w := range words {
+		name := strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(w)
+		if path.Base(name) != "codex" || i > 0 && words[i-1] == "--harness" {
+			continue
+		}
+		args := words[i+1:]
+		if end := slices.IndexFunc(args, func(a string) bool { return strings.ContainsAny(a[:1], ";&|<>()") }); end >= 0 {
+			args = args[:end]
+		}
+		rest := args
+		for len(rest) > 1 && (rest[0] == "--profile" || rest[0] == "--cd") {
+			rest = rest[2:]
+		}
+		switch {
+		case i > 0 && words[i-1] == "--" && slices.Contains(words[:i], "--dry-run"),
+			slices.Equal(rest, []string{"debug", "prompt-input"}),
+			slices.Equal(args, []string{"--version"}), slices.Equal(args, []string{"logout"}):
+		case len(args) == 0 && strings.Contains(prose, "Send no message"):
+			session = true // only a slash command is typed there
+		default:
+			free, session = false, true
+		}
+	}
+	return free, session
 }
 
 // handcheckCodexGuarded reports that every command of the line, its quoted
@@ -185,7 +230,6 @@ func handcheckCodexGuarded(bare string) bool {
 	if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(bare, "||", ""), "&&", ""), "&") {
 		return false
 	}
-	bare, _ = strings.CutSuffix(bare, " || echo Q")
 	parts := strings.Split(bare, " | ")
 	if strings.HasPrefix(parts[0], "printf Q") && len(parts) > 1 {
 		parts = parts[1:]
@@ -221,7 +265,7 @@ func TestHandcheckCodex_PageIsSafe(t *testing.T) {
 		"a comment line":            in("# then this"),
 		"a comment after a command": in("rcc_run " + f + " git log # then this"),
 		"a variable path":           in("rcc_run " + f + " env path=x git log"),
-		"a variable status":         swap("RCC_MADE=no\n", "RCC_MADE=no\nstatus=0\n"),
+		"a variable status":         swap("RCC_SRC=\n", "RCC_SRC=\nstatus=0\n"),
 		"rm of the home":            in(`rcc_run ` + f + ` rm -rf "$HOME"`),
 		"rm through a variable":     in("rcc_run " + f + ` rm -rf "$RCC_SRC"`),
 		"rm outside":                in("rcc_run " + f + " rm -rf /private/tmp/other"),
@@ -232,6 +276,16 @@ func TestHandcheckCodex_PageIsSafe(t *testing.T) {
 		"a prompt not marked":       in("rcc_run " + f + " codex 'say hello'"),
 		"a session not marked":      in("rcc_run " + f + " codex"),
 		"a command with no guard":   in("codex login"),
+		"a prompt behind env":       in("rcc_run " + f + " env A=1 codex 'say hello'"),
+		"a prompt behind sh -c":     in("rcc_run " + f + " sh -c 'codex exec hello'"),
+		"a prompt that looks free":  in("rcc_run " + f + " codex exec 'debug prompt-input'"),
+		"a prompt like a dry run":   in("rcc_run " + f + " codex exec 'a run --dry-run b'"),
+		"rm behind sh -c":           in("rcc_run " + f + " sh -c 'rm -rf home'"),
+		"rm behind a backslash":     in("rcc_run " + f + ` \rm -rf home`),
+		"rm of HOME behind sh -c":   in("rcc_run " + f + ` sh -c 'rm -rf "${HOME}"'`),
+		"a command in quotes":       in("rcc_run " + f + ` git log "$(codex login)"`),
+		"a tilde fence":             swap("\n## Folders and packs\n", "\n## Folders and packs\n\n~~~sh\ncodex login\n~~~\n"),
+		"a session with more lines": swap(" codex login\n", " codex login\nrcc_run "+f+" git log\n"),
 		"a second command":          in("rcc_run " + f + " git log && codex login"),
 		"a write by redirection":    in("rcc_run " + f + " git log > " + f + "/log"),
 		"a path in the real home":   in("rcc_run " + f + " cp config.base ~/.codex/config.toml"),
@@ -293,7 +347,8 @@ func newHandcheckCodexRun(t *testing.T) *handcheckCodexRun {
 		t.Fatal(err)
 	}
 	codexStub := fmt.Sprintf(handcheckCodexStub, "codex", r.log) +
-		fmt.Sprintf("case \"$1:$CODEX_HOME\" in 'login:%s/'*) printf 'stub\\n' > \"$CODEX_HOME/auth.json\" ;; esac\n", r.folder)
+		fmt.Sprintf("case \"$1:$CODEX_HOME\" in 'login:%s/'*) printf 'stub\\n' > \"$CODEX_HOME/auth.json\"; cp \"$CODEX_HOME/config.toml\" '%s/login-config' ;; esac\n", r.folder, r.root) +
+		fmt.Sprintf("if [ \"$HANDCHECK_BLOCK\" = 8 ] && [ -f .codex/config.toml ]; then cp .codex/config.toml '%s/project-config'; fi\n", r.root)
 	rigStub := fmt.Sprintf(handcheckCodexStub, "rig", r.log) +
 		"case \"$1\" in\nversion) echo 1.4.0 ;;\nworkflow) echo '{\"valid\":true,\"problems\":[]}' ;;\nesac\n"
 	for name, script := range map[string]string{"codex": codexStub, "rig": rigStub} {
@@ -420,7 +475,12 @@ func TestHandcheckCodex_PageRuns(t *testing.T) {
 
 	body := "set -e\nset -o pipefail\n"
 	for i := range r.blocks {
-		body += r.block(i) + r.stubbed()
+		block := r.block(i)
+		// There run is meant to refuse, and a terminal has no pipefail.
+		if strings.Contains(block, " mv moving moved\n") {
+			block = "set +o pipefail\n" + block + "set -o pipefail\n"
+		}
+		body += block + r.stubbed()
 		if i == 0 {
 			body += fmt.Sprintf("cp '%s/real-before.txt' '%s/listed'\n", r.folder, r.root)
 		}
@@ -448,6 +508,22 @@ func TestHandcheckCodex_PageRuns(t *testing.T) {
 	}
 	if _, err := os.Lstat(r.folder); !os.IsNotExist(err) {
 		t.Errorf("the check folder is still there: %v", err)
+	}
+
+	for _, want := range [][2]string{{"config-skill-off", "codexcheck-skill"}, {"config-filters-rig-variables", "RIG_ACTOR"}} {
+		if !regexp.MustCompile(`(?m)^.*` + want[0] + `.*` + want[1]).MatchString(out) {
+			t.Errorf("no report %s naming %s:\n%s", want[0], want[1], out)
+		}
+	}
+	if got := readFile(t, r.root+"/login-config"); !strings.Contains(got, "cli_auth_credentials_store = \"file\"\n") {
+		t.Errorf("the sign-in is not kept in the check folder: %q", got)
+	}
+	project := regexp.MustCompile(`(?m)^\[shell_environment_policy\.set\]\nRIG_ACTOR = "([^"]*)"`).FindStringSubmatch(readFile(t, r.root+"/project-config"))
+	if project == nil || project[1] == "tech-lead" {
+		t.Errorf("the project config of point 8 does not set another actor: %q", project)
+	}
+	if !slices.ContainsFunc(r.calls(t), func(c handcheckCodexCall) bool { return c.tool == "codex" && slices.Equal(c.args, []string{"logout"}) }) {
+		t.Error("the page does not sign out")
 	}
 
 	var sessions []handcheckCodexCall
@@ -522,6 +598,31 @@ func TestHandcheckCodex_PageRuns(t *testing.T) {
 		if !slices.Equal(off, wantOff) {
 			t.Errorf("session %d, point %s: switched off\n%q\nwant\n%q", i, w.section, off, wantOff)
 		}
+	}
+}
+
+// A first block that stops leaves HOME as it was, so that the next try in the
+// same terminal still lists the real home.
+func TestHandcheckCodex_SecondTry(t *testing.T) {
+	r := newHandcheckCodexRun(t)
+	checkout, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := r.block(0) + r.stubbed()
+	out := r.shell(t, strings.Join([]string{
+		"mkdir '" + r.folder + "'", first, "echo \"HOME=$HOME\"", // left from before
+		"rmdir '" + r.folder + "'", `cd "$TMPDIR"`, first, "echo \"HOME=$HOME\"", // no build here
+		"rm -r '" + r.folder + "'", "cd '" + checkout + "'", first, "",
+	}, "\n"))
+	if got := strings.Count(out, "HOME="+r.decoy+"\n"); got != 2 {
+		t.Errorf("HOME was changed by a try that stopped:\n%s", out)
+	}
+	if strings.Count(out, "check passed") != 1 || strings.Count(out, "STOP: do not go on") != 2 {
+		t.Errorf("want two tries that stop and then one that passes:\n%s", out)
+	}
+	if got := readFile(t, r.folder+"/real-home"); got != r.decoy+"\n" {
+		t.Errorf("the real home is taken to be %q", got)
 	}
 }
 

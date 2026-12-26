@@ -22,6 +22,9 @@ role a session gets, and that two roles can hand work to each other.
 - Paste one block at a time, whole. Each command runs through `rcc_run`, which
   does nothing unless the check folder and the scratch settings are in place.
   If you see `STOP:`, stop there.
+- A first block that says `STOP:` or does not build leaves `HOME` as it was, so
+  you can paste it again in this tab. After it said `check passed`, start again
+  only in a new tab.
 - If Codex asks whether you trust a folder, say yes: it is a scratch folder. Say
   no to any offer to update Codex.
 - Write each result on the `Result` line in a copy of this page. A failure is
@@ -36,7 +39,7 @@ This lists your real home (names, sizes and times, never content), builds
 rig-crew, and points this terminal at a scratch home.
 
 ```sh
-RCC_MADE=no
+RCC_MADE=no RCC_SRC=
 mkdir -m 700 /private/tmp/rig-crew-codex-check && RCC_MADE=yes
 [ "$RCC_MADE" = yes ] && printf '%s\n' "$HOME" > /private/tmp/rig-crew-codex-check/real-home
 [ "$RCC_MADE" = yes ] && cat > /private/tmp/rig-crew-codex-check/list-real-home.sh <<'EOF'
@@ -54,17 +57,19 @@ for p in "$h/.codex" "$h/.agents" "$h/.rig-crew" "$h/.rig" "$h/.claude/settings.
 done | sort
 EOF
 [ "$RCC_MADE" = yes ] && sh /private/tmp/rig-crew-codex-check/list-real-home.sh > /private/tmp/rig-crew-codex-check/real-before.txt
-[ "$RCC_MADE" = yes ] && go build -buildvcs=false -o /private/tmp/rig-crew-codex-check/rig-crew ./cmd/rig-crew
-[ "$RCC_MADE" = yes ] && RCC_SRC="$PWD/cmd/rig-crew/testdata/handcheck-codex"
+[ "$RCC_MADE" = yes ] && go build -buildvcs=false -o /private/tmp/rig-crew-codex-check/rig-crew ./cmd/rig-crew && RCC_SRC="$PWD/cmd/rig-crew/testdata/handcheck-codex"
 export PATH="/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin:$PATH"
-export HOME=/private/tmp/rig-crew-codex-check/home
-export XDG_CONFIG_HOME=/private/tmp/rig-crew-codex-check/xdg
-export CODEX_HOME=/private/tmp/rig-crew-codex-check/home/.codex
-export GIT_CONFIG_GLOBAL=/private/tmp/rig-crew-codex-check/gitconfig
-export GIT_CONFIG_NOSYSTEM=1
-unset RIG_ACTOR RIG_WORKFLOW GIT_DIR GIT_WORK_TREE ZDOTDIR OPENAI_API_KEY CODEX_API_KEY
+if [ -d "$RCC_SRC" ]; then
+  export HOME=/private/tmp/rig-crew-codex-check/home
+  export XDG_CONFIG_HOME=/private/tmp/rig-crew-codex-check/xdg
+  export CODEX_HOME=/private/tmp/rig-crew-codex-check/home/.codex
+  export GIT_CONFIG_GLOBAL=/private/tmp/rig-crew-codex-check/gitconfig
+  export GIT_CONFIG_NOSYSTEM=1
+  unset RIG_ACTOR RIG_WORKFLOW GIT_DIR GIT_WORK_TREE ZDOTDIR OPENAI_API_KEY CODEX_API_KEY
+fi
 rcc_ok() {
   [ "${RCC_MADE:-}" = yes ] && [ -d /private/tmp/rig-crew-codex-check ] && [ -O /private/tmp/rig-crew-codex-check ] &&
+  [ -x /private/tmp/rig-crew-codex-check/rig-crew ] && [ -d "${RCC_SRC:-}" ] &&
   [ "${HOME:-}" = /private/tmp/rig-crew-codex-check/home ] &&
   [ "${XDG_CONFIG_HOME:-}" = /private/tmp/rig-crew-codex-check/xdg ] &&
   [ "${CODEX_HOME:-}" = /private/tmp/rig-crew-codex-check/home/.codex ] &&
@@ -228,13 +233,19 @@ rcc_run /private/tmp/rig-crew-codex-check/repo /private/tmp/rig-crew-codex-check
 ```
 
 Look for: the first list has `discover` and `requirements` and not `tech-shape`
-or `decision-record`. The second is the other way round.
+or `decision-record`. The second is the other way round. Neither has
+`codexcheck-skill` or `codexcheck-deeper`, which are active in `repo`.
 
 Now open one session of each. Send no message. Type `/skills`, open the list
 that lets you switch skills on and off, look, change nothing, then type `/quit`.
 
 ```sh
 rcc_run /private/tmp/rig-crew-codex-check/repo /private/tmp/rig-crew-codex-check/rig-crew run --profile product-owner --harness codex --replace-instructions -- codex
+```
+
+Then the tech-lead session. Send no message here either.
+
+```sh
 rcc_run /private/tmp/rig-crew-codex-check/repo /private/tmp/rig-crew-codex-check/rig-crew run --profile tech-lead --harness codex --replace-instructions -- codex
 ```
 
@@ -266,10 +277,11 @@ No model.
 ```sh
 rcc_run /private/tmp/rig-crew-codex-check/moving /private/tmp/rig-crew-codex-check/rig-crew use codexcheck --project /private/tmp/rig-crew-codex-check/moving --harness codex
 rcc_run /private/tmp/rig-crew-codex-check mv moving moved
-rcc_run /private/tmp/rig-crew-codex-check/moved /private/tmp/rig-crew-codex-check/rig-crew run --profile codexcheck --harness codex --replace-instructions -- codex debug prompt-input | rcc_skills || echo 'rig-crew run refused'
+rcc_run /private/tmp/rig-crew-codex-check/moved /private/tmp/rig-crew-codex-check/rig-crew run --profile codexcheck --harness codex --replace-instructions -- codex debug prompt-input | rcc_skills
 ```
 
-Look for: `run` refuses, or the list has no `codexcheck` skill.
+Look for: either rig-crew prints an error and then `No skill lines found`, which
+is `run` refusing, or the list has no `codexcheck` skill.
 
 Now use it in its new place:
 
@@ -324,22 +336,26 @@ rcc_run /private/tmp/rig-crew-codex-check/repo codex 'Run printenv RIG_ACTOR in 
 ```
 
 Look for: `project-config-actor` and `PROJECT-OVERRIDE-4KM`. If not, the rest of
-this point proves nothing: write that down.
+this point proves nothing: write that down. Here and below, and in point 9, read
+the output under the `printenv` command itself, not what the model says: its
+instructions already name an actor.
 
-Then with `run`. **Calls the model: 3 turns** (a question, `/compact`, the
-question again). In the session, type:
+Then with `run`. **Calls the model: 3 turns** (a question, `/compact`, a
+second question). In the session, type:
 
 1. `Run printenv RIG_ACTOR in your shell and give its output. Then list every token in your instructions that ends in -4KM.`
 2. `/compact`
-3. the question from step 1 again
+3. `What is the recall word of the codexcheck pack? Answer from your instructions. Read no file and run no command.`
 4. `/quit`
 
 ```sh model
 rcc_run /private/tmp/rig-crew-codex-check/repo /private/tmp/rig-crew-codex-check/rig-crew run --profile tech-lead,codexcheck --harness codex --replace-instructions -- codex
 ```
 
-Look for, both before and after `/compact`: `tech-lead` and
-`CODEXCHECK-LOADED-4KM`, and not `PROJECT-OVERRIDE-4KM`.
+Look for, and both must be right: before `/compact`, `tech-lead` and
+`CODEXCHECK-LOADED-4KM`, not `PROJECT-OVERRIDE-4KM`; after it, `LANTERN-MOSS`.
+That word must not have appeared before `/compact`: if it did, the point shows
+nothing about `/compact`, so write that down.
 
 Result for point 8: pass / fail. Note:
 
@@ -369,7 +385,8 @@ Look for (no model): `tech-shape` and `decision-record`, and not `discover` or
 rcc_run /private/tmp/rig-crew-codex-check /private/tmp/rig-crew-codex-check/rig-crew run --profile tech-lead --harness codex --replace-instructions -- codex --profile picked --cd "/private/tmp/rig-crew-codex-check/tech lead" 'Run printenv RIG_ACTOR and pwd in your shell and give the output of both.'
 ```
 
-Look for: `tech-lead`, and a folder that ends in `tech lead`.
+Look for, in the output of the commands: `tech-lead`, and a folder that ends in
+`tech lead`.
 
 Result for point 9: pass / fail. Note:
 
