@@ -380,6 +380,14 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	var mv *takeover
+	var moved []movedRec
+	if v2 {
+		if mv, err = prove(old, role, p.Scope.Home, p.StateDir); err != nil {
+			return Result{}, err
+		}
+		moved = mv.apply(old)
+	}
 	if v2 && old.Roles[role] != nil {
 		if err := checkRec(old.Roles[role], p.Scope.Home, p.StateDir); err != nil {
 			return Result{}, err
@@ -431,13 +439,14 @@ func Apply(ctx context.Context, p plan.Plan, opts Options) (Result, error) {
 			j.wfDirs = append(j.wfDirs, filepath.Dir(r.Workflow))
 		}
 	}
+	ts = mv.targets(ts, &j, moved)
 	if w := p.Workflow; w != nil {
 		ts = append(ts, wfTargets(p.Scope.Home, w.Path)...)
 		ts = append(ts, recordTargets(p.Scope.Home, w.Path)...)
 		j.wfDirs = append(j.wfDirs, filepath.Dir(w.Path))
 	}
 	j.targets = ts
-	j.compute = func(s snapshot) (*outcome, error) { return computeApply(p, root, mp, s) }
+	j.compute = func(s snapshot) (*outcome, error) { return computeApply(p, root, mp, mv, s) }
 	return run(ctx, j, opts)
 }
 
@@ -456,15 +465,9 @@ func projectDirs(p plan.Plan, old *roleRec) []string {
 	return out
 }
 
-// syncProject makes the global manifest in gd list proj exactly when some
-// record of man holds a project activation for it.
-func syncProject(c *collector, man *manifest, gd, proj string) {
-	want := false
-	for _, r := range man.Roles {
-		if r.Activation != nil && r.Activation.Level == LevelProject && r.Project == proj {
-			want = true
-		}
-	}
+// syncProject makes the global manifest in gd list each of projs exactly when
+// some record of man holds a project activation for it, in one write.
+func syncProject(c *collector, man *manifest, gd string, projs ...string) {
 	gmp := v2ManifestPath(gd)
 	cur := c.get(gmp)
 	gm, err := decodeManifest(cur, true)
@@ -472,14 +475,27 @@ func syncProject(c *collector, man *manifest, gd, proj string) {
 		c.conflict(gmp, err.Error())
 		return
 	}
-	if slices.Contains(gm.projects, proj) == want {
-		return
+	changed := false
+	for _, proj := range projs {
+		want := false
+		for _, r := range man.Roles {
+			if r.Activation != nil && r.Activation.Level == LevelProject && r.Project == proj {
+				want = true
+			}
+		}
+		if slices.Contains(gm.projects, proj) == want {
+			continue
+		}
+		changed = true
+		if want {
+			gm.projects = append(gm.projects, proj)
+			sort.Strings(gm.projects)
+		} else {
+			gm.projects = slices.DeleteFunc(gm.projects, func(x string) bool { return x == proj })
+		}
 	}
-	if want {
-		gm.projects = append(gm.projects, proj)
-		sort.Strings(gm.projects)
-	} else {
-		gm.projects = slices.DeleteFunc(gm.projects, func(x string) bool { return x == proj })
+	if !changed {
+		return
 	}
 	if len(gm.Roles) == 0 && len(gm.projects) == 0 {
 		if cur.exists {
@@ -710,7 +726,7 @@ func hasFileUnder(r *roleRec, root, d string) bool {
 	return slices.ContainsFunc(sortedKeys(r.Files), func(rel string) bool { return strings.HasPrefix(rel, prefix) })
 }
 
-func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, error) {
+func computeApply(p plan.Plan, root, mpath string, mv *takeover, snap snapshot) (*outcome, error) {
 	v2 := p.StateDir != ""
 	role := p.Role
 	if v2 {
@@ -723,6 +739,11 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 		return nil, conflictsErr([]Conflict{{mpath, err.Error()}})
 	}
 	man.root = root
+	moved, err := mv.again(c, man)
+	if err != nil {
+		return nil, err
+	}
+	asMoved := encodeManifest(man) // before anything else changes it
 	old := man.Roles[role]
 	if old == nil {
 		old = &roleRec{}
@@ -860,6 +881,7 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 	sort.Slice(nr.Merges, func(i, j int) bool { return nr.Merges[i].Path < nr.Merges[j].Path })
 
 	w := &wfEditor{collector: c, root: root, role: role, mans: map[string]*wfManifest{}, dirty: map[string]bool{}}
+	mv.follow(w, moved)
 	if old.Workflow != "" && (p.Workflow == nil || p.Workflow.Path != old.Workflow) {
 		wfHome := old.Home
 		if v2 {
@@ -886,9 +908,8 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 				nr.Project = filepath.Dir(p.StateDir)
 			}
 		}
-		proj := filepath.Dir(p.StateDir)
 		for _, gd := range projectDirs(p, old) {
-			syncProject(c, man, gd, proj)
+			syncProject(c, man, gd, mv.projects(filepath.Dir(p.StateDir))...)
 		}
 	}
 
@@ -901,6 +922,7 @@ func computeApply(p plan.Plan, root, mpath string, snap snapshot) (*outcome, err
 	if nb := encodeManifest(man); !snap[mpath].exists || !bytesEq(nb, snap[mpath].data) {
 		out.ops = append(out.ops, op{path: mpath, data: nb})
 	}
+	mv.recordFirst(out, mpath, asMoved)
 	return out, nil
 }
 
@@ -938,6 +960,14 @@ func removeRec(ctx context.Context, root, home, sd, role string, opts Options) (
 	man, err := readManifestAt(mp, base, v2)
 	if err != nil {
 		return Result{}, err
+	}
+	var mv *takeover
+	var moved []movedRec
+	if v2 {
+		if mv, err = prove(man, role, home, sd); err != nil {
+			return Result{}, err
+		}
+		moved = mv.apply(man)
 	}
 	rec := man.Roles[role]
 	if rec == nil {
@@ -979,12 +1009,14 @@ func removeRec(ctx context.Context, root, home, sd, role string, opts Options) (
 		ts = append(ts, wfTargets(wfHome, rec.Workflow)...)
 		j.wfDirs = []string{filepath.Dir(rec.Workflow)}
 	}
-	j.targets = ts
-	j.compute = func(s snapshot) (*outcome, error) { return computeUninstall(root, role, mp, v2, s, where, home, sd) }
+	j.targets = mv.targets(ts, &j, moved)
+	j.compute = func(s snapshot) (*outcome, error) {
+		return computeUninstall(root, role, mp, v2, mv, s, where, home, sd)
+	}
 	return run(ctx, j, opts)
 }
 
-func computeUninstall(root, role, mpath string, v2 bool, snap snapshot, where, home, sd string) (*outcome, error) {
+func computeUninstall(root, role, mpath string, v2 bool, mv *takeover, snap snapshot, where, home, sd string) (*outcome, error) {
 	out := &outcome{root: root}
 	c := &collector{snap: snap, out: out}
 	man, err := decodeManifest(c.get(mpath), v2)
@@ -992,6 +1024,11 @@ func computeUninstall(root, role, mpath string, v2 bool, snap snapshot, where, h
 		return nil, conflictsErr([]Conflict{{mpath, err.Error()}})
 	}
 	man.root = root
+	moved, err := mv.again(c, man)
+	if err != nil {
+		return nil, err
+	}
+	asMoved := encodeManifest(man) // before anything else changes it
 	rec := man.Roles[role]
 	if rec == nil {
 		return nil, fmt.Errorf("%s in %s: %w", role, where, ErrNotInstalled)
@@ -1039,17 +1076,18 @@ func computeUninstall(root, role, mpath string, v2 bool, snap snapshot, where, h
 	}
 	delete(man.Roles, role)
 	if gd := globalDirOf(recLevel(rec.Activation), home); v2 && gd != "" {
-		syncProject(c, man, gd, filepath.Dir(sd))
+		syncProject(c, man, gd, mv.projects(filepath.Dir(sd))...)
 	}
+	w := &wfEditor{collector: c, root: root, role: role, mans: map[string]*wfManifest{}, dirty: map[string]bool{}}
+	mv.follow(w, moved)
 	if rec.Workflow != "" {
 		if err := underHome(wfHome, rec.Workflow); err != nil {
 			c.conflict(rec.Workflow, "recorded workflow reference is not valid: "+err.Error())
 		} else {
-			w := &wfEditor{collector: c, root: root, role: role, mans: map[string]*wfManifest{}, dirty: map[string]bool{}}
 			w.drop(rec.Workflow)
-			w.flush()
 		}
 	}
+	w.flush()
 	if len(c.conflicts) > 0 {
 		return nil, conflictsErr(c.conflicts)
 	}
@@ -1059,7 +1097,146 @@ func computeUninstall(root, role, mpath string, v2 bool, snap snapshot, where, h
 	} else {
 		out.ops = append(out.ops, op{path: mpath, data: encodeManifest(man)})
 	}
+	mv.recordFirst(out, mpath, asMoved)
 	return out, nil
+}
+
+// prove is the takeover for the record of owner in man, the manifest of the
+// state dir sd, or nil where there is no proven move.
+func prove(man *manifest, owner, home, sd string) (*takeover, error) {
+	gd, dir := filepath.Join(home, stateDir), filepath.Dir(sd)
+	r := man.Roles[owner]
+	if sd == gd || r == nil || r.Project == "" || r.Project == dir {
+		return nil, nil
+	}
+	g, err := readManifestAt(v2ManifestPath(gd), gd, true)
+	if err != nil {
+		return nil, err
+	}
+	t := claim(r, home, dir, g.projects)
+	if t == nil {
+		return nil, nil
+	}
+	if there, err := recordThere(t.from); err != nil || there {
+		return nil, err
+	}
+	return t, nil
+}
+
+// movedRec is one record that a takeover moves.
+type movedRec struct{ owner, from, to, workflow string }
+
+// apply moves every record of man that fits, so that none is left naming the
+// folder while the others have moved.
+func (t *takeover) apply(man *manifest) []movedRec {
+	if t == nil {
+		return nil
+	}
+	var out []movedRec
+	for _, name := range sortedKeys(man.Roles) {
+		if r := man.Roles[name]; t.fits(r) {
+			from := r.Root
+			t.move(r)
+			out = append(out, movedRec{name, from, r.Root, r.Workflow})
+		}
+	}
+	return out
+}
+
+func (t *takeover) oldRecord() string { return v2ManifestPath(filepath.Join(t.from, stateDir)) }
+
+// targets adds what a takeover rests on and writes: the old record, which must
+// stay away, and the workflow references of the moved records.
+func (t *takeover) targets(ts []target, j *job, moved []movedRec) []target {
+	if t == nil {
+		return ts
+	}
+	ts = append(ts, target{path: t.oldRecord(), base: t.from})
+	for _, m := range moved {
+		if m.workflow != "" && underHome(t.home, m.workflow) == nil {
+			ts = append(ts, wfTargets(t.home, m.workflow)...)
+			j.wfDirs = append(j.wfDirs, filepath.Dir(m.workflow))
+		}
+	}
+	return ts
+}
+
+// again proves the move on what the run read, and applies it to man.
+func (t *takeover) again(c *collector, man *manifest) ([]movedRec, error) {
+	if t == nil {
+		return nil, nil
+	}
+	gmp := v2ManifestPath(filepath.Join(t.home, stateDir))
+	g, err := decodeManifest(c.get(gmp), true)
+	if err != nil {
+		return nil, conflictsErr([]Conflict{{gmp, err.Error()}})
+	}
+	if !slices.Contains(g.projects, t.from) || c.get(t.oldRecord()).exists {
+		return nil, conflictsErr([]Conflict{{t.oldRecord(), "the move of this project changed while installing; run again"}})
+	}
+	return t.apply(man), nil
+}
+
+// follow points the workflow references of the moved records at their new roots.
+func (t *takeover) follow(w *wfEditor, moved []movedRec) {
+	for _, m := range moved {
+		if m.workflow == "" || underHome(t.home, m.workflow) != nil {
+			continue
+		}
+		dir := filepath.Dir(m.workflow)
+		if !w.get(manifestPath(dir)).exists {
+			continue
+		}
+		wm := w.man(dir)
+		if wm == nil {
+			continue
+		}
+		var refs []wfRef
+		for _, r := range wm.Refs {
+			if r.Root == m.from && r.Role == m.owner {
+				r.Root, w.dirty[dir] = m.to, true
+			}
+			if !containsRef(refs, r) {
+				refs = append(refs, r)
+			}
+		}
+		sortRefs(refs)
+		wm.Refs = refs
+	}
+}
+
+// projects are the entries of the global list that a run on dir may change.
+func (t *takeover) projects(dir string) []string {
+	if t == nil {
+		return []string{dir}
+	}
+	return []string{dir, t.from}
+}
+
+// recordFirst ends a takeover with the project's record, moved and otherwise as
+// it was, then the global list, then the record the run makes. A kill then leaves
+// no record of a folder that is not listed, nothing that still names the old one
+// once the record does not, and the same command still finds what to remove.
+func (t *takeover) recordFirst(out *outcome, mpath string, asMoved []byte) {
+	if t == nil {
+		return
+	}
+	gmp := v2ManifestPath(filepath.Join(t.home, stateDir))
+	rank := func(o op) int {
+		switch o.path {
+		case gmp:
+			return 1
+		case mpath:
+			return 2
+		}
+		return 0
+	}
+	slices.SortStableFunc(out.ops, func(a, b op) int { return rank(a) - rank(b) })
+	i := slices.IndexFunc(out.ops, func(o op) bool { return rank(o) > 0 })
+	if i < 0 {
+		i = len(out.ops)
+	}
+	out.ops = slices.Insert(out.ops, i, op{path: mpath, data: asMoved})
 }
 
 // marksLast puts the removals of the engine's own .rig-crew- files after the
