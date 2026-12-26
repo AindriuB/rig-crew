@@ -57,8 +57,9 @@ all three harnesses read `SKILL.md` folders. There is no `commands/` folder.
 Packs, profiles, workflows, prompts and skills are found by listing folders.
 Adding one is a folder, not code. `--from DIR` on `list`, `install`, `render`
 and `uninstall` overlays a local folder with the same layout, so a team adds its
-own without forking. `use` and `run` take no `--from`. A user adds one pack with
-`rig-crew pack add <dir>`, which copies it to `~/.rig-crew/packs/`, and a
+own without forking. On `uninstall` it belongs to the pack form only:
+`uninstall --role` takes none. `use` and `run` take no `--from`. A user adds one
+pack with `rig-crew pack add <dir>`, which copies it to `~/.rig-crew/packs/`, and a
 profile with `rig-crew profile new`. A harness is one Go adapter registered by
 name, with a `harnesses/<h>/` folder where it needs one; that is the only
 extension that needs code.
@@ -70,8 +71,9 @@ extension that needs code.
   **capability pack** has no actor and no workflows. `requires` names
   capability packs that come with a pack.
 - A **profile** is a named list of packs, and may name a workflow. The catalog
-  ships `developer`, `tester`, `product-owner` and `tech-lead`. A user's own are
-  in `~/.rig-crew/profiles/`.
+  ships `developer`, `tester`, `product-owner`, `tech-lead` and `planning`,
+  which is `product-owner` and `tech-lead` together. A user's own are in
+  `~/.rig-crew/profiles/`.
 - **Install** writes a pack once, in the home folder, switched off.
   **Activation** switches on the installed packs of one or more profiles, and
   never rewrites them. Removing an activation (`use --off`) and
@@ -344,12 +346,17 @@ in the home folder.
 - Nothing in `pool/`, `packs/`, `profiles/` or `workflows/` names a harness.
   Everything harness-specific lives under `harnesses/<h>/`.
 - Pack allow entries are plain words: lowercase letters, digits and hyphens,
-  single spaces between words. `*` and `|` are refused at load.
+  single spaces between words. `*` and `|` are refused at load. Wildcards are
+  revisited when a pack needs one.
 - No shipped pack's deny entry may overlap, by word prefix, an allow entry of
   another, because a deny at any level overrides another role's allow. A role's
   own prohibitions are expressed by leaving the command out of its allow list,
   so it prompts, and in its `RULES.md`. The test
   `TestDrift_DenyDoesNotOverlapAllow` enforces it.
+- Every shipped role pack denies only `task finish`. A role's other limits are
+  advice when the harness does not ask before a command, or does not enforce the
+  lists at all. Two roles in one set also share their allow lists. A hook which
+  knows the actor is the open follow-up.
 - Re-applying a role converges on its plan: settings entries, keys, files and
   workflow references the role recorded earlier but no longer plans are
   removed, exactly as dropped owned files are.

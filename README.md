@@ -20,8 +20,9 @@ Install the binary (needs Go):
 go install github.com/AindriuB/rig-crew/cmd/rig-crew@latest
 ```
 
-rig-crew needs rig 0.5.0 or later on your `PATH`. Install packs once, in your
-home folder, then switch a profile on where you want it:
+rig-crew needs rig 0.6.0 or later on your `PATH`, and the `product-owner` and
+`tech-lead` packs need rig 1.1.0 or later. Install packs once, in your home
+folder, then switch a profile on where you want it:
 
 ```
 rig-crew install developer tester
@@ -32,10 +33,11 @@ rig-crew status
 
 `install` switches nothing on. `use` takes a profile, or several with commas,
 and exactly one of `--project DIR` and `--global`. In Claude Code a project's
-profile replaces your global one there. `run` starts the command after `--` in
-the current folder with a profile for that session only. `status` shows the
-installed packs and what is active. The shipped profiles are `developer`,
-`tester`, `product-owner` and `tech-lead`.
+profile replaces the plugins and `env` of your global one there, but the global
+permissions and rules tied to paths still apply. `run` starts the command after
+`--` in the current folder with a profile for that session only. `status` shows
+the installed packs and what is active. The shipped profiles are `developer`,
+`tester`, `product-owner`, `tech-lead` and `planning`.
 
 `use --off` with the same scope switches a profile off, and `rig-crew uninstall
 <pack>` removes a pack once nothing uses it. `install`, `uninstall`, `use` and
@@ -63,14 +65,31 @@ second time.
 
 - `developer`: implements tasks one at a time. See [packs/developer/README.md](packs/developer/README.md).
 - `tester`: runs builds and suites and reports results. See [packs/tester/README.md](packs/tester/README.md).
+- `product-owner`: writes the brief of an item and makes its business decisions.
+  See [packs/product-owner/README.md](packs/product-owner/README.md).
+- `tech-lead`: adds the technical design to the same item. See
+  [packs/tech-lead/README.md](packs/tech-lead/README.md).
 
-- `product-owner` and `tech-lead`: collaborate on one item using the
-  [team-handoff pilot](docs/examples/team-handoff.md) (Rig 1.1.0+, Codex planning and Claude delivery).
+The last two work together as in the
+[team-handoff pilot](docs/examples/team-handoff.md). To hold both in one Claude
+Code session, use the `planning` profile:
+
+```
+rig-crew install product-owner tech-lead
+rig-crew use planning --project ~/code/my-app
+```
+
+With two role packs there is no single actor, so `RIG_ACTOR` gets no value and
+each role's rules pass `--actor` instead. Codex takes one role at a time, so
+there use the `product-owner` and `tech-lead` profiles in two worktrees, as the
+pilot does.
 
 ## Scopes
 
 `install` writes only in your home folder. `use` and `run` switch packs on at
-one of three levels, and the most specific wins.
+one of three levels. For plugins and `env` in Claude Code the most specific
+level wins, but a wider level's permissions still apply. In Codex, skills copied
+globally stay visible to a project, and only `run` hides them.
 
 | What | Claude Code | Codex |
 |---|---|---|
@@ -79,10 +98,11 @@ one of three levels, and the most specific wins.
 | `use --project DIR` | `DIR/.claude/settings.local.json`, and `DIR/.claude/rules/rig-crew/` for steering tied to paths | `DIR/.agents/skills/` |
 | `run` (one session) | a settings file in `~/.rig-crew/claude/sessions/`, removed when the session ends | no skill copies; settings passed to `codex` |
 
-rig-crew records what it wrote in `~/.rig-crew/` and, for a project, in
-`DIR/.rig-crew/`. An activation with a workflow, and `install --role`, copy it
-to `~/.rig/workflows/<name>.json`. `DIR` must be an existing directory. Project
-settings go to `.claude/settings.local.json`, which is not meant to be
+The pack commands record what they wrote in `~/.rig-crew/` and, for a project,
+in `DIR/.rig-crew/`. `install --role` keeps its record in `.rig-crew/` under the
+harness folder, such as `.claude/` or `.agents/`. An activation with a workflow,
+and `install --role`, copy that workflow to `~/.rig/workflows/<name>.json`.
+`DIR` must be an existing directory. Project settings go to `.claude/settings.local.json`, which is not meant to be
 committed, because it holds an absolute path.
 
 `install --role` writes under `DIR`, or under your home directory with
@@ -96,8 +116,10 @@ install if it is not valid JSON (including duplicate keys), if
 `permissions.allow` or `permissions.deny` is not an array, if `env` or another
 key on the path is not an object, or if `env.RIG_WORKFLOW` or `env.RIG_ACTOR`
 is set to a different value that rig-crew did not write for this role or
-activation. Any other file rig-crew did not write, or one it wrote and that has changed since,
-also stops the install. A stop exits with code 1 and writes nothing. There is no
+activation. A plugin or marketplace entry that already holds another value, one
+rig-crew did not write, also stops an install or a `use`. Any other file
+rig-crew did not write, or one it wrote and that has changed since, also stops
+the install. A stop exits with code 1 and writes nothing. There is no
 `--force`: move or delete the file yourself and run the command again. For
 Codex, `use` also refuses a skill folder that it did not make, even an identical
 one.
