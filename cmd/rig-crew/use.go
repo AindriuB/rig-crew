@@ -479,31 +479,37 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		if *cmd.session != "" {
 			owner, recorded = "session:"+*cmd.session, "session "+showName(*cmd.session)+" cleared"
 		}
-		// What no record lists is left, and listed. A dry run removes nothing, so
-		// it looks while the record is there.
-		look := func() {
-			if _, ok := h.(unrecordedFinder); !ok || *cmd.session != "" {
-				return
-			}
-			st, err := install.ReadState(home, project)
-			if err != nil {
-				fmt.Fprintf(stderr, "rig-crew use: cannot check for copies that no record lists: %s\n", errText(err))
-				return
-			}
-			base := project
-			if level == install.LevelGlobal {
-				base = home
-			}
-			var found []plan.Report
-			rest, advice, found = unrecordedAt(st, h, base)
-			printReports(stderr, found)
+		base := project
+		if level == install.LevelGlobal {
+			base = home
 		}
-		if *cmd.dryRun {
-			look()
+		// A user's folder stops the removal. What no record lists is left, and
+		// listed. Where the record there is unusable, neither is looked for.
+		var before install.State
+		var readErr error
+		look := false
+		if _, ok := h.(unrecordedFinder); ok && *cmd.session == "" {
+			before, readErr = install.ReadState(home, project)
+			look = readErr != nil || !unusableRecord(before, h.Name(), level, base, home)
+			if look && readErr == nil {
+				if err := usersBlocked(before, h, level, base); err != nil {
+					return fail(err)
+				}
+			}
 		}
 		res, err = install.Remove(ctx, home, sd, owner, install.Options{DryRun: *cmd.dryRun})
-		if !*cmd.dryRun && (err == nil || errors.Is(err, install.ErrNotInstalled)) {
-			look()
+		if look && (err == nil || errors.Is(err, install.ErrNotInstalled)) {
+			st := before
+			if !*cmd.dryRun {
+				st, readErr = install.ReadState(home, project)
+			}
+			if readErr != nil {
+				fmt.Fprintf(stderr, "rig-crew use: cannot check for copies that no record lists: %s\n", errText(readErr))
+			} else {
+				var found []plan.Report
+				rest, advice, found = leftBehind(st, h, level, base, owner, res, *cmd.dryRun)
+				printReports(stderr, found)
+			}
 		}
 		if err != nil && !errors.Is(err, install.ErrNotInstalled) {
 			return fail(err)

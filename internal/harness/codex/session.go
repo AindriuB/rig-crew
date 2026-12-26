@@ -105,78 +105,51 @@ func actorCheck(actor, workflow string) string {
 		"\nIf either is missing or differs, stop and tell the user."
 }
 
-// switchedOff lists the skill files the session does not show: of those the
-// records place where Codex looks from its folder, the skills of other packs,
-// entry skills and all but the nearest copy of the rest; and those of every
-// marked copy there, save the copies the session uses.
+// switchedOff lists the skill files the session does not show: of the copies
+// that are rig-crew's, those a record lists where Codex looks from its folder
+// and those its walk comes to, save what the session uses. view says which.
 func switchedOff(req harness.ActivationRequest, skills, entries map[string]bool) []string {
-	copies, nearest := recordedCopies(req)
 	ranks := folderRanks(req)
-	var used []os.FileInfo // the folders of the copies the session uses
+	v := newView(req.Above, func(base string) bool {
+		_, ok := rankOf(ranks, base)
+		return ok
+	})
+	copies, nearest := recordedCopies(req)
 	for _, c := range copies {
 		if skills[c.name] && !entries[c.name] && c.rank == nearest[c.name] {
-			if info, err := os.Stat(filepath.Dir(c.path)); err == nil {
-				used = append(used, info)
-			}
-		}
-	}
-	inUse := func(dir string) bool {
-		info, err := os.Stat(dir)
-		return err == nil && sameAs(used, info)
-	}
-	// below reports that is holds for a folder that has file, under dir.
-	below := func(dir, file string, is func(string) bool) bool {
-		for d := filepath.Dir(file); len(d) > len(dir); d = filepath.Dir(d) {
-			if is(d) {
-				return true
-			}
-		}
-		return false
-	}
-	// another is a folder that a mark above it has no claim on: a copy of its
-	// own, or one the session uses.
-	another := func(dir string) bool {
-		info, err := os.Stat(dir)
-		return err == nil && (sameAs(used, info) || ownMarked(dir))
-	}
-
-	off := map[string]bool{}
-	for _, a := range req.Above {
-		for _, f := range a.Files {
-			base, name, file, ok := recordedPath(f)
-			if !ok || path.Base(file) != skillFile {
-				continue
-			}
-			rank, searched := rankOf(ranks, base)
-			near, has := nearest[name]
-			if !searched || skills[name] && !entries[name] && has && rank == near {
-				continue
-			}
-			dir := copyDir(base, name)
-			// use writes real folders. One that is a link now leads to what may be
-			// the user's, so only the mark there can claim it.
-			if _, linked := within(filepath.FromSlash(base), path.Join(skillsDir, name)); linked {
-				continue
-			}
-			// A link below it leads out of the copy.
-			full := filepath.Join(dir, filepath.FromSlash(file))
-			if _, linked := within(dir, file); !linked && !inUse(dir) && !below(dir, full, inUse) {
-				off[f] = true
-			}
+			v.setSession(filepath.Dir(c.path))
 		}
 	}
 
+	var dirs []string
+	for _, l := range v.listed {
+		if l.isSearchedIn {
+			dirs = append(dirs, l.dir)
+		}
+	}
 	folders := append(slices.Clone(req.Folders), harness.Folder{Path: req.Scope.Home, FS: req.HomeFS})
 	for _, at := range folders {
-		marked, _ := scan(at) // run reports what could not be checked
-		for _, c := range marked {
-			if sameAs(used, c.info) {
-				continue
+		found, _ := v.scan(at) // run reports what could not be checked
+		dirs = append(dirs, found...)
+	}
+
+	session := func(c class) bool { return c == classSession }
+	copyOfItsOwn := func(c class) bool { return c != classUsers }
+	off := map[string]bool{}
+	for _, dir := range dirs {
+		c, recorded, marked := v.packFiles(dir)
+		if c == classSession {
+			continue
+		}
+		for _, f := range recorded {
+			if !v.below(f, session) {
+				off[f.full] = true
 			}
-			for _, f := range c.files {
-				if !below(c.dir, f, another) {
-					off[f] = true
-				}
+		}
+		// A mark claims nothing in a copy below its folder, the session's among them.
+		for _, f := range marked {
+			if !v.below(f, copyOfItsOwn) {
+				off[f.full] = true
 			}
 		}
 	}
@@ -272,13 +245,13 @@ func (*Harness) StaleCopies(req harness.ActivationRequest) ([]plan.File, error) 
 			continue
 		}
 		var dir string
-		rank, ok := nearest[name]
-		if ok {
+		rank, listed := nearest[name]
+		if listed {
 			i := slices.IndexFunc(copies, func(c skillCopy) bool { return c.name == name && c.rank == rank })
 			dir = filepath.Dir(copies[i].path)
 		} else {
-			var base string
-			if base, rank, ok = nearestHolding(req, brings[name]); !ok {
+			base, r, ok := nearestHolding(req, brings[name])
+			if rank = r; !ok {
 				continue // no pack that has it is active, which the caller refuses
 			}
 			dir = filepath.Join(base, ".agents", "skills", name)
@@ -315,6 +288,8 @@ func (*Harness) StaleCopies(req harness.ActivationRequest) ([]plan.File, error) 
 		}
 		for _, file := range slices.Sorted(maps.Keys(files)) {
 			stale, err := differs(file, files[file])
+			// With no record of the skill it is missing, whatever lies there.
+			stale = stale || !listed && files[file] != nil
 			if err != nil {
 				return nil, fmt.Errorf("codex: skill %q: %w", name, err)
 			}

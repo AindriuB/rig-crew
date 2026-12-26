@@ -13,6 +13,7 @@ import (
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/harness/codex"
 	"github.com/AindriuB/rig-crew/internal/model"
+	"github.com/AindriuB/rig-crew/internal/plan"
 )
 
 func put(t *testing.T, path, data string) {
@@ -60,7 +61,7 @@ func marked(t *testing.T, dir, skill string) string {
 
 // unrecorded is what the adapter finds under base against records.
 func unrecorded(base string, records ...harness.Active) ([]string, []string) {
-	copies, _, reports := codex.New().Unrecorded(harness.Folder{Path: base, FS: os.DirFS(base)}, records)
+	copies, _, reports := codex.New().Unrecorded(harness.Folder{Path: base, FS: os.DirFS(base)}, records, nil)
 	var messages []string
 	for _, r := range reports {
 		messages = append(messages, r.Message)
@@ -108,7 +109,7 @@ func TestCodexUnrecorded_WalksAsCodexDoes(t *testing.T) {
 		t.Fatal(messages)
 	}
 	// A nil folder is skipped without a report.
-	if copies, _, reports := codex.New().Unrecorded(harness.Folder{Path: base}, nil); copies != nil || reports != nil {
+	if copies, _, reports := codex.New().Unrecorded(harness.Folder{Path: base}, nil, nil); copies != nil || reports != nil {
 		t.Fatal(copies, reports)
 	}
 	// The skills folder itself may be a link.
@@ -179,6 +180,140 @@ func TestCodexUnrecorded_WalksAsCodexDoes(t *testing.T) {
 }
 
 func TestCodexUnrecorded_MarkNamesItsFolder(t *testing.T) {
+	// The rows of the task's first table below the first, cell by cell.
+	for _, row := range []struct {
+		lists []string // what a record lists in the folder
+		mark  string
+		real  string
+		link  string
+	}{
+		{[]string{"x/SKILL.md", "x/.rig-crew-copy"}, "names", "recorded", "recorded"},
+		{[]string{"x/SKILL.md", "x/.rig-crew-copy"}, "missing", "user's", "user's"},
+		{[]string{"x/SKILL.md", "x/.rig-crew-copy"}, "unreadable", "user's", "user's"},
+		{[]string{"x/SKILL.md", "x/.rig-crew-copy"}, "another", "user's", "user's"},
+		{[]string{"x/SKILL.md"}, "names", "recorded", "recorded"},
+		{[]string{"x/SKILL.md"}, "missing", "recorded", "user's"},
+		{[]string{"x/SKILL.md"}, "unreadable", "recorded", "user's"},
+		{[]string{"x/SKILL.md"}, "another", "user's", "user's"},
+		{nil, "names", "unrecorded", "unrecorded"},
+		{nil, "missing", "user's", "user's"},
+		{nil, "unreadable", "user's", "user's"},
+		{nil, "another", "user's", "user's"},
+	} {
+		for _, linked := range []bool{false, true} {
+			want, kind := row.real, "real"
+			if linked {
+				want, kind = row.link, "link"
+			}
+			t.Run(fmt.Sprintf("%d listed, mark %s, %s", len(row.lists), row.mark, kind), func(t *testing.T) {
+				req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+				skillFolder(t, repo, "x", row.mark, linked)
+				if row.lists != nil {
+					req.Above = []harness.Active{recorded("project", repo, row.lists...)}
+				}
+				if got := classAt(t, req, repo); got != want {
+					t.Errorf("%s, want %s", got, want)
+				}
+			})
+		}
+	}
+	// Another record that lists no mark does not take back one that does.
+	t.Run("two records of one folder", func(t *testing.T) {
+		req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+		skillFolder(t, repo, "x", "missing", false)
+		req.Above = []harness.Active{recorded("project", repo, "x/.rig-crew-copy"), recorded("project", repo, "x/SKILL.md")}
+		if got := classAt(t, req, repo); got != "user's" {
+			t.Error(got)
+		}
+	})
+	// Two paths to one folder are one copy, of the first class that fits either.
+	t.Run("a link and the folder it leads to", func(t *testing.T) {
+		req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+		skillFolder(t, repo, "x", "missing", false)
+		other := realTemp(t)
+		link(t, inSkills(repo, "x"), inSkills(other, "x"))
+		req.Above = []harness.Active{recorded("project", other, "x/SKILL.md")}
+		if got := classAt(t, req, repo); got != "user's" {
+			t.Error("listed by the link alone: " + got)
+		}
+		req.Above = append(req.Above, recorded("project", repo, "x/SKILL.md"))
+		if got := classAt(t, req, repo); got != "recorded" {
+			t.Error("listed by both: " + got)
+		}
+		// Listed only by its own path elsewhere, it is recorded when reached by a link.
+		req.Above = []harness.Active{recorded("project", repo, "x/SKILL.md")}
+		req.Folders = []harness.Folder{{Path: other, FS: os.DirFS(other)}}
+		if got := off(t, sessionArgs(t, req)); !slices.Equal(got, []string{inSkills(repo, "x", "SKILL.md")}) {
+			t.Errorf("through a link: off %q", got)
+		}
+	})
+	t.Run("letter case", func(t *testing.T) {
+		for _, lists := range [][]string{nil, {"x/SKILL.md"}, {"x/SKILL.md", "x/.rig-crew-copy"}} {
+			req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+			if !ignoresCase(t, repo) {
+				t.Skip("this disk tells letter case apart")
+			}
+			put(t, inSkills(repo, "X", "SKILL.md"), "s")
+			put(t, inSkills(repo, "X", ".rig-crew-copy"), `{"skill":"x","files":["SKILL.md"]}`)
+			if lists != nil {
+				req.Above = []harness.Active{recorded("project", repo, lists...)}
+			}
+			if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+				t.Errorf("%v: off %q", lists, got)
+			}
+			if got, _ := unrecorded(repo, req.Above...); len(got) != 0 {
+				t.Errorf("%v: listed %q", lists, got)
+			}
+			yours, _ := codex.New().Users(req.Above, []harness.Active{recorded("project", repo, "x/SKILL.md")})
+			if len(yours) != 1 {
+				t.Errorf("%v: yours %q", lists, yours)
+			}
+		}
+	})
+	// Through a link only the mark lists the files, and a record lists no other
+	// file than a SKILL.md, nor a folder itself.
+	t.Run("what a record lists", func(t *testing.T) {
+		for _, linked := range []bool{false, true} {
+			req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+			skillFolder(t, repo, "x", "names", linked)
+			put(t, inSkills(repo, "x", "ex", "SKILL.md"), "s")
+			req.Above = []harness.Active{recorded("project", repo, "x/SKILL.md", "x/ex/SKILL.md", "x/notes.md", "x/.rig-crew-copy")}
+			want := []string{inSkills(repo, "x", "SKILL.md")}
+			if !linked {
+				want = append(want, inSkills(repo, "x", "ex", "SKILL.md"))
+			}
+			if got := off(t, sessionArgs(t, req)); !slices.Equal(got, want) {
+				t.Errorf("linked %v: off %q, want %q", linked, got, want)
+			}
+		}
+		repo := realTemp(t)
+		skillFolder(t, repo, "x", "names", false)
+		itself := harness.Active{Level: "project", Project: repo, Files: []string{inSkills(repo, "x")}}
+		if got, _ := unrecorded(repo, itself); !slices.Equal(got, []string{inSkills(repo, "x")}) {
+			t.Errorf("the folder itself listed: %q", got)
+		}
+		// A file where the folder was is no folder of anyone's.
+		put(t, inSkills(repo, "z"), "mine")
+		if got, _ := codex.New().Users(nil, []harness.Active{recorded("project", repo, "z/SKILL.md")}); len(got) != 0 {
+			t.Errorf("a file: yours %q", got)
+		}
+		skillFolder(t, repo, "y", "missing", false)
+		itself.Files = []string{inSkills(repo, "y")}
+		if got, _ := codex.New().Users(nil, []harness.Active{itself}); len(got) != 0 {
+			t.Errorf("the folder itself: yours %q", got)
+		}
+	})
+	// What the removal would take counts as gone.
+	t.Run("a mark that is going", func(t *testing.T) {
+		repo := realTemp(t)
+		skillFolder(t, repo, "x", "names", false)
+		at := harness.Folder{Path: repo, FS: os.DirFS(repo)}
+		gone := []string{inSkills(repo, "x", ".rig-crew-copy")}
+		if got, _, _ := codex.New().Unrecorded(at, nil, gone); len(got) != 0 {
+			t.Errorf("listed %q", got)
+		}
+	})
+
 	base, elsewhere := realTemp(t), realTemp(t)
 	own := inSkills(base, "own")
 	marked(t, own, "own")
@@ -205,6 +340,43 @@ func TestCodexUnrecorded_MarkNamesItsFolder(t *testing.T) {
 	put(t, inSkills(base, "bad", ".rig-crew-copy"), "[")
 	if _, messages := unrecorded(base); len(messages) != 1 || !strings.Contains(messages[0], inSkills(base, "bad", ".rig-crew-copy")) {
 		t.Fatal(messages)
+	}
+}
+
+// classAt is the class of the folder x in repo's skills, as seen from what run,
+// status and use make of it.
+func classAt(t *testing.T, req harness.ActivationRequest, repo string) string {
+	t.Helper()
+	file := inSkills(repo, "x", "SKILL.md")
+	isOff := slices.Contains(off(t, sessionArgs(t, req)), file)
+	listed, _ := unrecorded(repo, req.Above...)
+	there := []harness.Active{recorded("project", repo, "x/SKILL.md")}
+	yours, _ := codex.New().Users(req.Above, there)
+	switch {
+	case isOff && len(listed) == 0 && len(yours) == 0:
+		return "recorded"
+	case isOff && slices.Equal(listed, []string{inSkills(repo, "x")}) && len(yours) == 0:
+		return "unrecorded"
+	case !isOff && len(listed) == 0 && slices.Equal(yours, []string{inSkills(repo, "x")}):
+		return "user's"
+	}
+	return fmt.Sprintf("off %v, listed %q, yours %q", isOff, listed, yours)
+}
+
+// skillFolder makes the folder x of repo's skills, or a link to one elsewhere,
+// with a mark in the state given.
+func skillFolder(t *testing.T, repo, name, mark string, linked bool) {
+	t.Helper()
+	dir := inSkills(repo, name)
+	if linked {
+		dir = filepath.Join(realTemp(t), name)
+		link(t, dir, inSkills(repo, name))
+	}
+	put(t, filepath.Join(dir, "SKILL.md"), "s")
+	text := map[string]string{"names": `{"skill":"` + name + `","files":["SKILL.md"]}`, "unreadable": "[",
+		"another": `{"skill":"y","files":["SKILL.md"]}`}[mark]
+	if text != "" {
+		put(t, filepath.Join(dir, ".rig-crew-copy"), text)
 	}
 }
 
@@ -236,6 +408,42 @@ func recorded(level, base string, files ...string) harness.Active {
 }
 
 func TestCodexUnrecorded_LinkToUsedCopy(t *testing.T) {
+	// The first row: the place of a session skill is the session's, whatever its mark.
+	for _, mark := range []string{"names", "missing", "unreadable", "another"} {
+		for _, linked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("mark %s, linked %v", mark, linked), func(t *testing.T) {
+				req, _, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
+				skillFolder(t, repo, "s", mark, linked)
+				req.Above = []harness.Active{recorded("project", repo, "s/SKILL.md", "s/.rig-crew-copy")}
+				if got := off(t, sessionArgs(t, req)); len(got) != 0 {
+					t.Errorf("off %q", got)
+				}
+				if got, _ := unrecorded(repo, req.Above...); len(got) != 0 {
+					t.Errorf("listed %q", got)
+				}
+				// With no record that lists the skill, run is refused, whatever lies there.
+				req.Above = nil
+				want := []string{inSkills(repo, "s", "SKILL.md")}
+				if mark != "names" {
+					want = nil
+				}
+				if got := off(t, sessionArgs(t, req)); !slices.Equal(got, want) {
+					t.Errorf("unlisted: off %q, want %q", got, want)
+				}
+				// A file that another record lists there, and that is gone, stays gone.
+				req.Above = []harness.Active{recorded("project", repo, "s/gone.md")}
+				req.Above[0].Packs = []string{"a"}
+				stale, err := codex.New().StaleCopies(req)
+				if err != nil || !slices.ContainsFunc(stale, func(f plan.File) bool { return f.Path == inSkills(repo, "s", "SKILL.md") && f.Data != nil }) {
+					t.Errorf("unlisted: stale %v, err %v", stale, err)
+				}
+				if slices.ContainsFunc(stale, func(f plan.File) bool { return f.Data == nil }) {
+					t.Errorf("a file that is gone is stale: %v", stale)
+				}
+			})
+		}
+	}
+
 	req, home, repo := onDisk(t, []model.Pack{capA}, capability("a", "s"))
 	used := marked(t, inSkills(home, "s"), "s")
 	req.Above = []harness.Active{recorded("global", home, "s/SKILL.md")}

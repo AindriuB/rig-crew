@@ -47,29 +47,240 @@ func markData(skill string, files map[string][]byte) []byte {
 	return append(data, '\n')
 }
 
-// markedCopy is a folder whose mark names it, with the listed files that are
-// there and reached by no link.
-type markedCopy struct {
-	dir   string
-	info  os.FileInfo
-	files []string
+// class is what a skill folder below a skills folder is. Of two paths to one
+// folder the lower class fits.
+type class int
+
+const (
+	classSession    class = iota // the place of a session skill
+	classRecorded                // a rig-crew copy that a record lists
+	classUnrecorded              // a rig-crew copy that no record lists
+	classUsers                   // the user's own, which is left alone
+)
+
+type markState int
+
+const (
+	markNone  markState = iota // missing or unreadable
+	markNames                  // names the folder on disk, letter for letter
+	markOther
+)
+
+// listing is what the usable records list in a folder by one kind of path to it.
+type listing struct{ session, files, mark bool }
+
+// listedFolder is a skill folder in which a usable record lists a file.
+type listedFolder struct {
+	dir          string
+	info         os.FileInfo // nil if it is not there
+	byReal       listing
+	byLink       listing
+	skillFiles   []packFile // listed by a real path, and not led out by a link
+	isSearchedIn bool       // listed in a folder Codex searches
+}
+
+// packFile is a SKILL.md of a copy: rel is its slash path in the skill folder dir.
+type packFile struct{ full, dir, rel string }
+
+// view is what the usable records list, and what tells a folder's mark.
+type view struct {
+	listed []*listedFolder
+	roots  []os.FileInfo // skills folders, whose own marks count for nothing
+	gone   []os.FileInfo // marks that are about to be removed
+}
+
+// newView reads the records. searched says which folders Codex searches.
+func newView(records []harness.Active, searched func(base string) bool) *view {
+	v := &view{}
+	for _, a := range records {
+		for _, f := range a.Files {
+			base, name, file, ok := recordedPath(f)
+			if !ok || file == "" {
+				continue
+			}
+			dir := copyDir(base, name)
+			_, linked := within(filepath.FromSlash(base), path.Join(skillsDir, name))
+			info, _ := os.Stat(dir)
+			l := v.find(dir, info)
+			if l == nil {
+				l = &listedFolder{dir: dir, info: info}
+				v.listed = append(v.listed, l)
+			}
+			by := &l.byReal
+			if linked {
+				by = &l.byLink
+			}
+			by.files = true
+			by.mark = by.mark || file == markFile
+			l.isSearchedIn = l.isSearchedIn || searched != nil && searched(base)
+			// Through a link only the mark lists the files, and none is one that a
+			// link takes out of the folder.
+			if _, out := within(dir, file); !linked && !out && path.Base(file) == skillFile {
+				l.skillFiles = append(l.skillFiles, packFile{f, dir, file})
+			}
+		}
+	}
+	return v
+}
+
+// find is the listed folder that dir is, by any path to it.
+func (v *view) find(dir string, info os.FileInfo) *listedFolder {
+	for _, l := range v.listed {
+		if info == nil && l.info == nil && l.dir == dir || info != nil && l.info != nil && os.SameFile(info, l.info) {
+			return l
+		}
+	}
+	return nil
+}
+
+// setSession notes that dir is the place of a session skill.
+func (v *view) setSession(dir string) {
+	info, _ := os.Stat(dir)
+	if l := v.find(dir, info); l != nil {
+		l.byReal.session = true
+	}
+}
+
+// markIn reads the mark of dir, and gives it when it names the folder.
+func (v *view) markIn(dir string) (markState, *mark) {
+	file := filepath.Join(dir, markFile)
+	if i, err := os.Lstat(file); err == nil && sameAs(v.gone, i) {
+		return markNone, nil
+	}
+	m, _ := readMark(os.DirFS(dir), ".", dir) // scan says what cannot be read
+	if m == nil {
+		return markNone, nil
+	}
+	real := resolved(dir)
+	name := nameOnDisk(real)
+	// A mark in a skills folder counts for nothing.
+	if info, err := os.Stat(dir); err != nil || isSkillsDir(real, name, info, v.roots) {
+		return markNone, nil
+	}
+	if m.Skill != name {
+		return markOther, nil
+	}
+	return markNames, m
+}
+
+// classOf says what the skill folder at dir is, by the first row of the task's
+// table that fits, and gives the mark when it names the folder. Nothing else
+// decides what is rig-crew's.
+func (v *view) classOf(dir string) (class, *mark) {
+	info, _ := os.Stat(dir)
+	l := v.find(dir, info)
+	state, m := v.markIn(dir)
+	row := func(by listing, linked bool) class {
+		switch {
+		case by.session:
+			return classSession
+		case by.files && by.mark:
+			if state == markNames {
+				return classRecorded
+			}
+		case by.files: // recorded before there were marks
+			if state == markNames || state == markNone && !linked {
+				return classRecorded
+			}
+		case state == markNames:
+			return classUnrecorded
+		}
+		return classUsers
+	}
+	if l == nil {
+		return row(listing{}, false), m
+	}
+	out := classUsers
+	if l.byReal != (listing{}) {
+		out = row(l.byReal, false)
+	}
+	if l.byLink != (listing{}) {
+		out = min(out, row(l.byLink, true))
+	}
+	return out, m
+}
+
+// packFiles are the SKILL.md files of the copy at dir that records list, and
+// those that its mark alone lists. The user's folder has none.
+func (v *view) packFiles(dir string) (c class, recorded, marked []packFile) {
+	c, m := v.classOf(dir)
+	if c == classUsers {
+		return c, nil, nil
+	}
+	info, _ := os.Stat(dir)
+	if l := v.find(dir, info); l != nil {
+		recorded = l.skillFiles
+	}
+	if m != nil {
+		for _, p := range m.Files {
+			if !fs.ValidPath(p) || path.Base(p) != skillFile {
+				continue
+			}
+			if i, _ := within(dir, p); i != nil && i.Mode().IsRegular() {
+				marked = append(marked, packFile{filepath.Join(dir, filepath.FromSlash(p)), dir, p})
+			}
+		}
+	}
+	return c, recorded, marked
+}
+
+// below reports that is holds for the class of a folder between f and its skill folder.
+func (v *view) below(f packFile, is func(class) bool) bool {
+	for d := path.Dir(f.rel); d != "."; d = path.Dir(d) {
+		if c, _ := v.classOf(filepath.Join(f.dir, filepath.FromSlash(d))); is(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // Unrecorded lists the copies in at's skills folder that none of records lists,
-// says how to be rid of them, and reports what it could not check.
-func (*Harness) Unrecorded(at harness.Folder, records []harness.Active) ([]string, string, []plan.Report) {
-	copies, reports := scan(at)
-	listed := recordedFolders(records)
+// says how to be rid of them, and reports what it could not check. gone are
+// files about to be removed.
+func (*Harness) Unrecorded(at harness.Folder, records []harness.Active, gone []string) ([]string, string, []plan.Report) {
+	v := newView(records, nil)
+	for _, f := range gone {
+		if info, err := os.Lstat(f); err == nil {
+			v.gone = append(v.gone, info)
+		}
+	}
+	dirs, reports := v.scan(at)
 	var out []string
-	for _, c := range copies {
-		if !sameAs(listed, c.info) {
-			out = append(out, c.dir)
+	for _, dir := range dirs {
+		if c, _ := v.classOf(dir); c == classUnrecorded {
+			out = append(out, dir)
 		}
 	}
 	slices.Sort(out)
 	advice := "move each folder out of " + skillsDir + ", or delete it if nothing of yours is in it; " +
 		"to keep one as your own skill, delete the " + markFile + " in it"
 	return out, advice, reports
+}
+
+// Users lists the folders that are now the user's own in which there, the
+// records at one level, list files, and says how to go on.
+func (*Harness) Users(records, there []harness.Active) ([]string, string) {
+	v := newView(records, nil)
+	var out []string
+	for _, a := range there {
+		for _, f := range a.Files {
+			base, name, file, ok := recordedPath(f)
+			if !ok || file == "" {
+				continue
+			}
+			dir := copyDir(base, name)
+			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+				continue
+			}
+			if c, _ := v.classOf(dir); c == classUsers {
+				out = append(out, dir)
+			}
+		}
+	}
+	slices.Sort(out)
+	advice := "move each folder out of " + skillsDir + " first, run the command again, and then put it back if you want it, " +
+		"under another name where use has written a copy"
+	return slices.Compact(out), advice
 }
 
 func sameAs(infos []os.FileInfo, info os.FileInfo) bool {
@@ -91,25 +302,6 @@ func recordedPath(f string) (base, name, file string, ok bool) {
 // copyDir is the folder of the copy that holds a recorded file.
 func copyDir(base, name string) string {
 	return filepath.Join(filepath.FromSlash(base), ".agents", "skills", name)
-}
-
-// recordedFolders are the copy folders, of those there, that records list.
-func recordedFolders(records []harness.Active) []os.FileInfo {
-	dirs := map[string]bool{}
-	for _, a := range records {
-		for _, f := range a.Files {
-			if base, name, _, ok := recordedPath(f); ok {
-				dirs[copyDir(base, name)] = true
-			}
-		}
-	}
-	var out []os.FileInfo
-	for d := range dirs {
-		if info, err := os.Stat(d); err == nil {
-			out = append(out, info)
-		}
-	}
-	return out
 }
 
 // within looks up the slash path rel below dir without following a link: linked
@@ -135,14 +327,16 @@ func absent(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
-// scan walks at's skills folder as Codex does, for folders that have a mark:
-// links to folders are followed and hidden folders are not entered.
-func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
+// scan walks at's skills folder as Codex does, for folders that have a mark or
+// that a record lists: links to folders are followed and hidden folders are not
+// entered. It gives each once.
+func (v *view) scan(at harness.Folder) ([]string, []plan.Report) {
 	if at.FS == nil {
 		return nil, nil
 	}
 	root := filepath.Join(at.Path, filepath.FromSlash(skillsDir))
-	var copies []markedCopy
+	var found []string
+	var foundInfo []os.FileInfo
 	var first string // the first thing that could not be checked
 	unchecked := 0
 	cannot := func(full, why string) {
@@ -172,7 +366,9 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 		depth int
 	}
 	realRoot := resolved(root)
-	rootInfo, _ := os.Stat(root)
+	if info, err := os.Stat(root); err == nil {
+		v.roots = append(v.roots, info)
+	}
 	queue := []folder{{skillsDir, 0}}
 	seen := map[string]bool{realRoot: true}
 	full := false
@@ -196,27 +392,13 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 		if why != "" {
 			cannot(filepath.Join(dir, markFile), why)
 		}
-		if m != nil {
-			name := nameOnDisk(real)
-			info, err := os.Stat(dir)
-			// Another name is the user's renamed copy, so his own skill. A mark in
-			// a skills folder counts for nothing, and one copy may be reached twice.
-			if err == nil && m.Skill == name && !isSkillsDir(real, name, info, rootInfo) &&
-				!slices.ContainsFunc(copies, func(c markedCopy) bool { return os.SameFile(c.info, info) }) {
-				if inside {
-					dir = filepath.Join(filepath.Dir(dir), name)
-				}
-				c := markedCopy{dir: dir, info: info}
-				for _, p := range m.Files {
-					if !fs.ValidPath(p) || path.Base(p) != skillFile {
-						continue
-					}
-					if i, linked := within(dir, p); !linked && i != nil && i.Mode().IsRegular() {
-						c.files = append(c.files, filepath.Join(dir, filepath.FromSlash(p)))
-					}
-				}
-				copies = append(copies, c)
+		info, err := os.Stat(dir)
+		if err == nil && (m != nil || v.find(dir, info) != nil) && !sameAs(foundInfo, info) {
+			// A folder inside the skills folder is named as it is on disk.
+			if inside && f.rel != skillsDir {
+				dir = filepath.Join(filepath.Dir(dir), nameOnDisk(real))
 			}
+			found, foundInfo = append(found, dir), append(foundInfo, info)
 		}
 		if f.depth == maxDepth {
 			continue
@@ -251,7 +433,7 @@ func scan(at harness.Folder) ([]markedCopy, []plan.Report) {
 			queue = append(queue, folder{rel, f.depth + 1})
 		}
 	}
-	return copies, reports()
+	return found, reports()
 }
 
 // nameOnDisk is the name dir has in its parent. On a disk that ignores case, a
@@ -272,15 +454,9 @@ func nameOnDisk(dir string) string {
 }
 
 // isSkillsDir reports that the folder at real, with that name, is a skills folder.
-func isSkillsDir(real, name string, info, root os.FileInfo) bool {
-	return root != nil && os.SameFile(info, root) ||
+func isSkillsDir(real, name string, info os.FileInfo, roots []os.FileInfo) bool {
+	return sameAs(roots, info) ||
 		strings.EqualFold(name, "skills") && strings.EqualFold(filepath.Base(filepath.Dir(real)), ".agents")
-}
-
-// ownMarked reports that dir has a mark that names it.
-func ownMarked(dir string) bool {
-	m, _ := readMark(os.DirFS(dir), ".", dir)
-	return m != nil && m.Skill == nameOnDisk(resolved(dir))
 }
 
 // readMark reads the mark of the folder rel of fsys, which is dir on disk. It

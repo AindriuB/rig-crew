@@ -98,6 +98,9 @@ func runSession(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		return fail(err)
 	}
 	req.Args, req.ReplaceInstructions = command[1:], *replace
+	if _, ok := h.(unrecordedFinder); ok {
+		req.Above = usableRecords(st, h.Name()) // only these say what is a copy
+	}
 	p, err := h.RenderActivation(c, req)
 	if err != nil {
 		return fail(err)

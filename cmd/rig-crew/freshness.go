@@ -79,7 +79,7 @@ func checkFresh(ctx context.Context, d deps, c *catalog.Catalog, home string, st
 		if !unusableRecord(st, h.Name(), level, base, home) {
 			// use reads the record at the level, which run may not have, so it
 			// alone can say whether these are in the way.
-			if copies, _, _ := unrecordedAt(st, h, base); len(copies) > 0 {
+			if copies, _, _ := unrecordedAt(st, h, base, nil); len(copies) > 0 {
 				text += "\nrun reads no record that lists these copies there; if that command is refused, do what it says:" + copyList(copies)
 			}
 		}

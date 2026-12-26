@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -318,6 +319,35 @@ func TestUnrecorded_RunCases(t *testing.T) {
 			})
 		}
 	}
+	t.Run("8 the session's own pack", func(t *testing.T) {
+		c := newCodexRun(t)
+		c.activate(t, "product-owner", c.repo)
+		c.record(t, c.repo, "codex", forget("discover"))
+		c.stopped(t, c.repo, "product-owner", []string{"cannot refresh it", copied(c.repo, "discover")})
+		// With nothing there, use writes it.
+		remove(t, copied(c.repo, "discover"))
+		errs := c.stopped(t, c.repo, "product-owner", []string{"out of date"})
+		c.ok(t, shellWords(printed(errs)[0])[1:]...)
+		c.started(t, c.repo, "product-owner")
+	})
+	t.Run("another project's record that is not all placed", func(t *testing.T) {
+		c := newCodexRun(t)
+		c.activate(t, "product-owner", "")
+		other := repository(t)
+		c.activate(t, "tech-lead", other)
+		c.record(t, other, "codex", func(rec map[string]any) { rec["files"].(map[string]any)["../out"] = "x" })
+		if err := os.MkdirAll(copied(c.repo), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c.symlink(t, copied(other, "tech-shape"), copied(c.repo, "tech-shape"))
+		off, errs := c.both(t, c.repo, "product-owner")
+		allOff(t, off, copied(c.repo, "tech-shape", "SKILL.md"))
+		oneReport(t, errs, c.repo, false)
+		_, got := c.status(t)
+		if !slices.Contains(got, other+"|"+copied(other, "tech-shape")) {
+			t.Fatalf("status %q", got)
+		}
+	})
 	t.Run("12 the home state folder deleted", func(t *testing.T) {
 		c := newCodexRun(t)
 		c.activate(t, "tech-lead", "")
@@ -340,6 +370,193 @@ func ownSkill(t *testing.T, dir, name, body string) string {
 }
 
 func TestUnrecorded_OwnSkillsLeftAlone(t *testing.T) {
+	// Both inputs of f-hmxr: a recorded folder that is now the user's stays on.
+	// The third and fourth are a copy whose mark was deleted and one whose mark
+	// names another folder. use and use --off refuse each, and say how to go on.
+	for _, tc := range []struct {
+		name  string
+		level string
+		make  func(t *testing.T, c *codexRun, base string) string // gives the folder
+	}{
+		{"replaced by a skill of his own", "project", func(t *testing.T, c *codexRun, base string) string {
+			remove(t, copied(base, "tech-shape"))
+			ownSkill(t, copied(base, "tech-shape"), "tech-shape", "my own")
+			return copied(base, "tech-shape")
+		}},
+		{"replaced by a skill of his own, globally", "global", func(t *testing.T, c *codexRun, base string) string {
+			remove(t, copied(base, "tech-shape"))
+			ownSkill(t, copied(base, "tech-shape"), "tech-shape", "my own")
+			return copied(base, "tech-shape")
+		}},
+		{"renamed in letter case", "project", func(t *testing.T, c *codexRun, base string) string {
+			if _, err := os.Stat(copied(base, "TECH-SHAPE")); err != nil {
+				t.Skip("this disk tells letter case apart")
+			}
+			rename(t, copied(base, "tech-shape"), copied(base, "Tech-Shape"))
+			return copied(base, "tech-shape")
+		}},
+		{"mark deleted", "project", func(t *testing.T, c *codexRun, base string) string {
+			remove(t, copied(base, "tech-shape", ownMark))
+			return copied(base, "tech-shape")
+		}},
+		{"mark deleted, record at the wrong level", "project", func(t *testing.T, c *codexRun, base string) string {
+			remove(t, copied(base, "tech-shape", ownMark))
+			c.record(t, base, "codex", func(rec map[string]any) { rec["activation"].(map[string]any)["level"] = "global" })
+			for _, other := range []string{"decision-record", "rig-crew-tech-lead"} {
+				if !exists(copied(base, other, ownMark)) {
+					t.Fatal(other)
+				}
+			}
+			return copied(base, "tech-shape")
+		}},
+		{"a link to a skill of his own", "project", func(t *testing.T, c *codexRun, base string) string {
+			theirs := filepath.Join(realPath(t, t.TempDir()), "tech-shape")
+			ownSkill(t, theirs, "tech-shape", "my own")
+			remove(t, copied(base, "tech-shape"))
+			c.symlink(t, theirs, copied(base, "tech-shape"))
+			return copied(base, "tech-shape")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCodexRun(t)
+			dir, base := c.repo, c.repo
+			if tc.level == "global" {
+				dir, base = "", c.home
+			}
+			c.activate(t, "product-owner", "")
+			if dir == "" {
+				c.activate(t, "tech-lead", dir)
+				c.activate(t, "product-owner", c.repo)
+			} else {
+				c.activate(t, "tech-lead", dir)
+			}
+			folder := tc.make(t, c, base)
+			file := filepath.Join(folder, "SKILL.md")
+			kept := readFile(t, file)
+			// Where a link leads is checked too.
+			led, err := filepath.EvalSymlinks(folder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wrongLevel := strings.Contains(tc.name, "wrong level")
+			if !wrongLevel {
+				off, errs := c.both(t, c.repo, "product-owner")
+				noneOff(t, off, file)
+				if strings.Contains(errs, "tech-shape") {
+					t.Fatalf("run mentions it: %s", errs)
+				}
+				_, got := c.status(t)
+				if slices.ContainsFunc(got, func(u string) bool { return strings.Contains(strings.ToLower(u), "tech-shape") }) {
+					t.Fatalf("status lists it: %q", got)
+				}
+			}
+			use := append([]string{"use", "tech-lead"}, where(dir)...)
+			off := append([]string{"use", "--off"}, where(dir)...)
+			c.refusesUsers(t, []string{folder}, use...)
+			c.refusesUsers(t, []string{folder}, off...)
+			// The way out it prints: move it out, run again, and put it back.
+			away := filepath.Join(t.TempDir(), "mine")
+			rename(t, folder, away)
+			back := folder
+			if wrongLevel {
+				// The copies left are no record's to use, so off goes first; use
+				// then writes there, and his goes back under another name.
+				c.ok(t, append(off, "--harness", "codex")...)
+				c.ok(t, append(use, "--harness", "codex")...)
+				back += "-mine"
+			} else {
+				c.ok(t, append(use, "--harness", "codex")...)
+				c.ok(t, append(off, "--harness", "codex")...)
+			}
+			rename(t, away, back)
+			if readFile(t, filepath.Join(back, "SKILL.md")) != kept {
+				t.Fatal("changed")
+			}
+			if back == folder && led != folder && readFile(t, filepath.Join(led, "SKILL.md")) != kept {
+				t.Fatal("changed where the link leads")
+			}
+		})
+	}
+	// run refuses the session's own copy once its mark is deleted, and prints no use.
+	for _, level := range []string{"project", "global"} {
+		t.Run("run, the session's copy without its mark, "+level, func(t *testing.T) {
+			c := newCodexRun(t)
+			dir, base, cwd := c.repo, c.repo, c.repo
+			if level == "global" {
+				dir, base = "", c.home
+			}
+			c.activate(t, "product-owner", dir)
+			folder := copied(base, "discover")
+			remove(t, filepath.Join(folder, ownMark))
+			kept := snapshot(t, folder)
+			errs := c.stopped(t, cwd, "product-owner", []string{"cannot refresh it", folder})
+			wantWayOut(t, errs)
+			if len(printed(errs)) != 0 || !slices.Equal(listedPaths(errs), []string{folder}) {
+				t.Fatalf("err %q", errs)
+			}
+			if !reflect.DeepEqual(kept, snapshot(t, folder)) {
+				t.Fatal("changed")
+			}
+			away := filepath.Join(t.TempDir(), "mine")
+			rename(t, folder, away)
+			errs = c.stopped(t, cwd, "product-owner", []string{"out of date"})
+			c.ok(t, shellWords(printed(errs)[0])[1:]...)
+			c.started(t, cwd, "product-owner")
+			if !reflect.DeepEqual(kept[filepath.Join(folder, "SKILL.md")], readFile(t, filepath.Join(away, "SKILL.md"))) {
+				t.Fatal("changed")
+			}
+		})
+	}
+
+	// Only this harness's record at this level, when use can read it, refuses.
+	for _, tc := range []struct {
+		name string
+		make func(t *testing.T, c *codexRun) []string // the command to run
+	}{
+		{"a project's folder, using globally", func(t *testing.T, c *codexRun) []string {
+			c.activate(t, "product-owner", "")
+			c.activate(t, "tech-lead", c.repo)
+			remove(t, copied(c.repo, "tech-shape", ownMark))
+			return []string{"use", "--off", "--global"}
+		}},
+		{"a global folder, using in a project", func(t *testing.T, c *codexRun) []string {
+			c.activate(t, "tech-lead", "")
+			remove(t, copied(c.home, "tech-shape", ownMark))
+			return []string{"use", "product-owner", "--project", c.repo}
+		}},
+		{"another project's folder", func(t *testing.T, c *codexRun) []string {
+			other := repository(t)
+			c.activate(t, "tech-lead", other)
+			remove(t, copied(other, "tech-shape", ownMark))
+			return []string{"use", "product-owner", "--project", c.repo}
+		}},
+		{"another harness's record", func(t *testing.T, c *codexRun) []string {
+			c.activate(t, "tech-lead", c.repo)
+			remove(t, copied(c.repo, "tech-shape", ownMark))
+			c.record(t, c.repo, "codex", func(rec map[string]any) { rec["activation"].(map[string]any)["harness"] = "claude" })
+			return []string{"use", "product-owner", "--project", c.repo}
+		}},
+		// As today, and as today nothing is listed either.
+		{"a record made under another home", func(t *testing.T, c *codexRun) []string {
+			c.activate(t, "tech-lead", c.repo)
+			remove(t, copied(c.repo, "tech-shape", ownMark))
+			writeFile(t, copied(c.repo, "extra", ownMark), `{"skill":"extra","files":[]}`)
+			other := t.TempDir()
+			c.record(t, c.repo, "codex", func(rec map[string]any) { rec["home"] = other })
+			return []string{"use", "--off", "--project", c.repo}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCodexRun(t)
+			args := append(tc.make(t, c), "--harness", "codex")
+			_, out, errs := c.run(append(args, "--dry-run")...)
+			_, out2, errs2 := c.run(args...)
+			if said := errs + errs2; strings.Contains(said, "now your own") || strings.Contains(said, "still there") {
+				t.Fatalf("%q %q %q", out, out2, said)
+			}
+		})
+	}
+
 	c := newCodexRun(t)
 	c.activate(t, "product-owner", "")
 	// A marked folder that was renamed, one named as a pack's skill, one with the
@@ -419,6 +636,61 @@ func TestUnrecorded_GlobalCopyWins(t *testing.T) {
 	noneOff(t, off, append(skillFiles(c.home, ownerSkills[:2]), skillFiles(c.repo, []string{"discover", "other-name"})...)...)
 	if len(reports(errs)) != 0 {
 		t.Fatalf("reports %q", errs)
+	}
+}
+
+// tree is snapshot for folders that hold links, which it does not follow.
+func tree(t *testing.T, roots ...string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			switch {
+			case err != nil:
+				return err
+			case d.IsDir():
+				out[p] = "<dir>"
+			case d.Type()&fs.ModeSymlink != 0:
+				out[p], err = os.Readlink(p)
+			default:
+				var b []byte
+				b, err = os.ReadFile(p)
+				out[p] = string(b)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+// refusesUsers checks that args, plain, dry and in JSON, exits 1, changes
+// nothing, and names the folders with the way to go on.
+func (c *codexRun) refusesUsers(t *testing.T, want []string, args ...string) {
+	t.Helper()
+	home := realPath(t, c.home)
+	before := tree(t, home, c.repo)
+	for _, extra := range [][]string{nil, {"--dry-run"}, {"--json"}} {
+		code, out, errs := c.run(append(append(args, "--harness", "codex"), extra...)...)
+		if code != 1 || !slices.Equal(listedPaths(errs), want) || !strings.Contains(errs, "nothing is changed") {
+			t.Fatalf("%v %v: code=%d out=%q err=%q", args, extra, code, out, errs)
+		}
+		wantWayOut(t, errs)
+		if !reflect.DeepEqual(before, tree(t, home, c.repo)) {
+			t.Fatalf("%v %v: changed something", args, extra)
+		}
+	}
+}
+
+// wantWayOut checks what is said of a folder that is now the user's.
+func wantWayOut(t *testing.T, errs string) {
+	t.Helper()
+	for _, w := range []string{"out of .agents/skills first", "run the command again", "put it back", "another name"} {
+		if !strings.Contains(errs, w) {
+			t.Fatalf("lacks %q: %s", w, errs)
+		}
 	}
 }
 
@@ -610,6 +882,78 @@ func TestUnrecorded_OffListsTheRest(t *testing.T) {
 			c.ok(t, off...)
 		})
 	}
+	// Both inputs of f-fk5b: the dry run judges by what the removal would leave.
+	for _, tc := range []struct {
+		name string
+		make func(t *testing.T, c *codexRun)
+		left []string // the skills whose marked folders stay
+	}{
+		{"record at the wrong level", func(t *testing.T, c *codexRun) {
+			c.record(t, c.repo, "codex", func(rec map[string]any) { rec["activation"].(map[string]any)["level"] = "global" })
+		}, nil},
+		{"record from before the mark", func(t *testing.T, c *codexRun) {
+			c.record(t, c.repo, "codex", func(rec map[string]any) {
+				files := rec["files"].(map[string]any)
+				for name := range files {
+					if strings.HasSuffix(name, ownMark) {
+						delete(files, name)
+					}
+				}
+			})
+		}, leadSkills},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCodexRun(t)
+			c.activate(t, "tech-lead", c.repo)
+			tc.make(t, c)
+			off := []string{"use", "--off", "--project", c.repo, "--harness", "codex"}
+			dryCode, _, dryErrs := c.run(append(off, "--dry-run")...)
+			code, _, errs := c.run(off...)
+			want, wantCode := []string(nil), 0
+			if tc.left != nil {
+				want, wantCode = folders(c.repo, tc.left), 1
+			}
+			if code != wantCode || dryCode != wantCode {
+				t.Fatalf("code=%d dry=%d, want %d: %q %q", code, dryCode, wantCode, errs, dryErrs)
+			}
+			if !slices.Equal(listedPaths(errs), want) || !slices.Equal(listedPaths(dryErrs), want) {
+				t.Fatalf("listed %q, dry %q, want %q", listedPaths(errs), listedPaths(dryErrs), want)
+			}
+		})
+	}
+	t.Run("a second record of the copies", func(t *testing.T) {
+		c := newCodexRun(t)
+		c.activate(t, "tech-lead", c.repo)
+		path := filepath.Join(c.repo, ownState, "manifest.json")
+		var m map[string]any
+		if err := json.Unmarshal([]byte(readFile(t, path)), &m); err != nil {
+			t.Fatal(err)
+		}
+		owners := m["owners"].(map[string]any)
+		for name, v := range owners {
+			b, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var second map[string]any
+			if err := json.Unmarshal(b, &second); err != nil {
+				t.Fatal(err)
+			}
+			owners[name+"-second"] = second
+		}
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, path, string(b))
+		off := []string{"use", "--off", "--project", c.repo, "--harness", "codex"}
+		dryCode, _, dryErrs := c.run(append(off, "--dry-run")...)
+		code, _, errs := c.run(off...)
+		// The files stay, as the second record still owns them.
+		if code != 0 || dryCode != 0 || len(listedPaths(errs)) != 0 || len(listedPaths(dryErrs)) != 0 {
+			t.Fatalf("code=%d dry=%d: %q %q", code, dryCode, errs, dryErrs)
+		}
+	})
 	t.Run("list lost the folder", func(t *testing.T) {
 		c := newCodexRun(t)
 		c.activate(t, "tech-lead", c.repo)
@@ -812,6 +1156,20 @@ func TestUnrecorded_DeeperSkillFiles(t *testing.T) {
 		allOff(t, off, packs(c.home, "discover")...)
 		noneOff(t, off, append(packs(c.repo, "discover"), far, near)...)
 	})
+	t.Run("the user's folder, recorded and not", func(t *testing.T) {
+		c := setup(t)
+		c.activate(t, "product-owner", "")
+		c.activate(t, "tech-lead", c.repo)
+		remove(t, copied(c.repo, "tech-shape", ownMark))
+		mine := added(t, c.repo, "tech-shape")
+		for _, listed := range []bool{true, false} {
+			if !listed {
+				remove(t, filepath.Join(c.repo, ownState))
+			}
+			off, _ := c.both(t, c.repo, "product-owner")
+			noneOff(t, off, append(packs(c.repo, "tech-shape"), mine)...)
+		}
+	})
 	t.Run("links inside a switched-off copy", func(t *testing.T) {
 		c := setup(t)
 		c.activate(t, "product-owner", "")
@@ -867,7 +1225,7 @@ func (h noUnrecorded) StaleCopies(req harness.ActivationRequest) ([]plan.File, e
 // finds is a harness that copies nothing and yet has copies to list.
 type finds struct{ harness.Harness }
 
-func (finds) Unrecorded(at harness.Folder, _ []harness.Active) ([]string, string, []plan.Report) {
+func (finds) Unrecorded(at harness.Folder, _ []harness.Active, _ []string) ([]string, string, []plan.Report) {
 	return []string{filepath.Join(at.Path, "a-copy")}, "be rid of them", []plan.Report{{Code: "seen", Message: "looked"}}
 }
 
