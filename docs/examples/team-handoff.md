@@ -23,17 +23,18 @@ rig-crew use product-owner --project /path/to/product --harness codex
 rig-crew use tech-lead --project /path/to/tech --harness codex
 ```
 
-If you set up either worktree with the older `--role` form of `install`, remove
-that role first, or `use` refuses:
+If a rig-crew from before `install --role` became a short form of `install` and
+`use` installed a role in either worktree, remove that role first, or `use`
+refuses:
 
 ```sh
 rig-crew uninstall --role product-owner --harness codex --project /path/to/product
 rig-crew uninstall --role tech-lead --harness codex --project /path/to/tech
 ```
 
-Run only the line for a worktree that has the older role, because the other line
-exits 1; `use` prints the exact command to run, also for a role that was
-installed with `--global`.
+Run only the line for a worktree that has such a role, because the other line
+switches off the role that `use` made active there. `use` prints the exact
+command to run, also for a role that was installed with `--global`.
 
 Open `codex` in each worktree. It gets the role when you name the entry skill:
 `$rig-crew-product-owner` or `$rig-crew-tech-lead`. Each skill sets its Rig

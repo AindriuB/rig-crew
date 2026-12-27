@@ -22,7 +22,7 @@ rig-crew run --profile tester -- claude
 rig-crew install --role developer --harness claude --workflow solo --project .
 ```
 
-The last line is the older one-step form, kept for one role at a time.
+The last line is the short form of `install` and `use`, for one role.
 
 It depends on `rig` as an external tool on `PATH`. It does not import rig's
 code and does not change it.
@@ -58,7 +58,8 @@ Packs, profiles, workflows, prompts and skills are found by listing folders.
 Adding one is a folder, not code. `--from DIR` on `list`, `install`, `render`
 and `uninstall` overlays a local folder with the same layout, so a team adds its
 own without forking. On `uninstall` it belongs to the pack form only:
-`uninstall --role` takes none. `use` and `run` take no `--from`. A user adds one
+`uninstall --role` takes none. `use` and `run` take no `--from`, but with
+`install --role` it serves both steps. A user adds one
 pack with `rig-crew pack add <dir>`, which copies it to `~/.rig-crew/packs/`, and a
 profile with `rig-crew profile new`. A harness is one Go adapter registered by
 name, with a `harnesses/<h>/` folder where it needs one; that is the only
@@ -101,7 +102,7 @@ holds for `RIG_WORKFLOW` with no workflow. Codex allows one role pack per set.
 | `internal/model` | neutral types: `Pack`, `Profile`, `Skill`, `Prompt`, `Workflow` |
 | `internal/activate` | composes profiles into one pack set and refuses a set that cannot be switched on |
 | `internal/plan` | the `Plan` type a harness returns and install applies |
-| `internal/harness` | port: `Harness` turns a pack install, a registration, an activation or an `install --role` into a `Plan`; an adapter reads its own `harnesses/<h>/` folder |
+| `internal/harness` | port: `Harness` turns a pack install, a registration or an activation into a `Plan`; an adapter reads its own `harnesses/<h>/` folder. It also still renders an old install (Scopes), for tests only |
 | `internal/harness/claude` | adapter, v1 |
 | `internal/harness/codex` | adapter for the Codex CLI, for packs without agents |
 | `internal/harness/fake` | adapter for tests |
@@ -147,23 +148,36 @@ session.
   allow. `use --project` and `run` report it and carry on. `env` keys such as
   `RIG_ACTOR` come from the most specific level.
 
-`install --role` is different. Borrowed from kiro-kit's installer, it takes
-exactly one of `--global` or `--project DIR`, as `uninstall --role` does, and
-writes the role's files in that folder.
+`install --role X --workflow W` is the short form of `install X` and then
+`use X`, for Claude Code and Codex. It takes exactly one of `--global` or
+`--project DIR`.
 
-- The two scopes are independent as to files. Installing or removing one never
-  touches the other. Where a harness lets a project definition shadow a global
-  one of the same name, that is the harness's rule, not ours. Settings are not
-  independent at run time: a role's `rig.deny` from a `--global` install applies
-  in every project, while one from a `--project` install applies only inside
-  that project.
-- Both scopes use the same relative layout inside the harness's directory,
-  where the harness allows it.
+- It checks both steps as a dry run before it writes anything, then stores the
+  pack and what it requires, registers them and switches on the profile named
+  after the role. Killed between the steps, it leaves the pack stored and
+  inactive, and the same command finishes.
+- It refuses, with the commands to run instead, when there is no such profile or
+  it holds other packs or another workflow. It also refuses while another
+  profile of the harness is active at that level, or an old install is recorded
+  there or in the home folder.
+- With `--project` the pack is stored in the home folder, `DIR` gets only the
+  activation and model pins are read from the home folder. The command reports
+  this as `stored-in-home`.
+- `render` with the same flags is that dry run without calling rig.
+- `uninstall --role X` switches that profile off and leaves the pack stored. It
+  refuses where another profile, or one with more packs, is active.
 
-Where each piece lands. The Claude Code column is `install --role`; a pack's
-agents and skills go into its plugin instead (next section). The Codex column is
-the pack commands, and `install --role` writes a role's skills and entry skill
-to `.agents/skills/` in its folder. The Kiro column is a design that is not
+An **old install** is what `install --role` wrote before it became the short
+form: a role's files straight into `.claude/` or `.agents/` in the home folder
+or a project, with its own record there. `uninstall --role` still removes one.
+If a profile is active at that level too, it stays and the output names
+`use --off`. Removing an old Claude Code install can take away a setting that an
+active pack also uses; `use` puts it back.
+
+Where each piece lands. The Claude Code column is the layout of an old install;
+now a pack's agents and skills go into its plugin (next section). The Codex
+column is the pack commands; an old install wrote a role's skills and entry
+skill to `.agents/skills/` in its folder. The Kiro column is a design that is not
 built. Surveyed 2026-11-25 from each harness's docs; recheck when an adapter is
 planned, as these formats move quickly:
 
@@ -267,14 +281,13 @@ adapter would target V3.
   - a project's, `DIR/.rig-crew/manifest.json`: only that project's
     activations, with the files and settings entries they wrote, so `use --off`
     removes exactly those. It records no installed pack and no registration;
-  - the separate record that `install --role` keeps, in `.rig-crew/` under the
-    scope's harness directory (`.claude/` or `.agents/`).
+  - the separate record of an old install, in `.rig-crew/` under the scope's
+    harness directory (`.claude/` or `.agents/`).
 
-  Nothing is migrated: the pack commands do not take over a role that
-  `install --role` recorded. For Codex, where both write the same skill folders,
-  `use` and `run` refuse while such a role is recorded, and `install --role`
-  refuses while an activation is. Each names the command that removes what is in
-  its way.
+  Nothing is migrated: the pack commands do not take over an old install. For
+  Codex, where both write the same skill folders, `use` and `run` refuse while
+  one is recorded. `install --role` refuses beside an old install of either
+  harness. Each names the command that removes what is in its way.
 - **Owned files** (agents, skills, rules files) are written whole and hashed
   with SHA-256. An owned file whose hash no longer matches, or an unowned file
   at that path that differs from what we would write, stops the operation
@@ -310,17 +323,15 @@ adapter would target V3.
 - **Workflow file.** The chosen workflow is copied to
   `~/.rig/workflows/<name>.json` (spec D1) whatever the level, and
   `RIG_WORKFLOW` is set to that absolute path in the harness's environment, with
-  `RIG_ACTOR` as described under Packs and profiles. `install --role` sets both
-  at the chosen scope; where the harness has no environment setting it prints
-  `export` lines instead (spec O4).
+  `RIG_ACTOR` as described under Packs and profiles. Codex has no such setting:
+  `run` sets both, and otherwise the role's entry skill names them.
 - **Shared workflow file.** Several scopes may use one workflow file. The
   workflow manifest in `~/.rig/workflows/` records which scopes reference it;
   it is overwritten only when unmodified and removed when the last one is gone.
-  `use` and `run` also refuse to replace it with other content while something
-  else uses it, and `install --role` refuses while an activation or session uses
-  it. They name each user, with the `use --off` or `uninstall` command that
-  frees it where they know one. An activation may update the file when nothing
-  else uses it.
+  `use`, `run` and `install --role` also refuse to replace it with other content
+  while something else uses it. They name each user, with the `use --off` or
+  `uninstall` command that frees it where they know one. An activation may
+  update the file when nothing else uses it.
 - **Minimum rig.** `install`, `use` and `run` check `rig version` against the
   `minRig` of the packs. `solo` and the developer and tester packs need 0.6.0.
   The product-owner and tech-lead packs need the `minRig` in their `pack.json`,
