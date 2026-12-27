@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -9,10 +10,12 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AindriuB/rig-crew/internal/catalog"
 	"github.com/AindriuB/rig-crew/internal/harness"
@@ -195,45 +198,120 @@ func runInstallPacks(ctx context.Context, args []string, stdout, stderr io.Write
 			return fail(err)
 		}
 	}
-	// Each pack's files come before its registration.
+	plans, reports, err := packPlans(c, cmd.h, cmd.home, packs)
+	if err != nil {
+		return fail(err)
+	}
+	// Dry-run every plan before writing any, so a refusal writes nothing.
+	res, err := applyAll(ctx, plans, install.Options{DryRun: true})
+	if err == nil && !*cmd.dryRun {
+		res, err = applyAll(ctx, plans, install.Options{})
+	}
+	if err != nil {
+		return fail(err)
+	}
+	return printResult(stdout, stderr, *cmd.json, res, plan.Plan{Reports: reports})
+}
+
+// packPlans renders what installing packs writes; each pack's files come before
+// its registration.
+func packPlans(c *catalog.Catalog, h harness.Harness, home string, packs []model.Pack) ([]plan.Plan, []plan.Report, error) {
 	var plans []plan.Plan
 	var reports []plan.Report
 	for _, p := range packs {
-		files, err := cmd.h.RenderPack(c, harness.PackRequest{Pack: p, Home: cmd.home, HomeFS: os.DirFS(cmd.home)})
+		files, err := h.RenderPack(c, harness.PackRequest{Pack: p, Home: home, HomeFS: os.DirFS(home)})
 		if err != nil {
-			return fail(err)
+			return nil, nil, err
 		}
-		for _, r := range files.Reports {
-			if !slices.Contains(reports, r) {
-				reports = append(reports, r)
-			}
-		}
+		reports = addReports(reports, files.Reports...)
 		plans = append(plans, files)
-		if reg, ok := cmd.h.Registration(p.Name, cmd.home); ok {
+		if reg, ok := h.Registration(p.Name, home); ok {
 			plans = append(plans, reg)
 		}
 	}
-	// Dry-run every plan before writing any, so a refusal writes nothing.
-	var dry, done results
-	for _, p := range plans {
-		res, err := install.Apply(ctx, p, install.Options{DryRun: true})
-		if err != nil {
-			return fail(err)
-		}
-		dry.add(res)
-	}
-	if *cmd.dryRun {
-		return printResult(stdout, stderr, *cmd.json, dry.res, plan.Plan{Reports: reports})
-	}
-	for _, p := range plans {
-		res, err := install.Apply(ctx, p, install.Options{})
-		if err != nil {
-			return fail(err)
-		}
-		done.add(res)
-	}
-	return printResult(stdout, stderr, *cmd.json, done.res, plan.Plan{Reports: reports})
+	return plans, reports, nil
 }
+
+// addReports adds each report that is not there yet.
+func addReports(to []plan.Report, more ...plan.Report) []plan.Report {
+	for _, r := range more {
+		if !slices.Contains(to, r) {
+			to = append(to, r)
+		}
+	}
+	return to
+}
+
+// applyAll applies plans in order.
+func applyAll(ctx context.Context, plans []plan.Plan, opts install.Options) (install.Result, error) {
+	var all results
+	for _, p := range plans {
+		res, err := install.Apply(ctx, p, opts)
+		if err != nil {
+			return all.res, err
+		}
+		all.add(res)
+	}
+	return all.res, nil
+}
+
+// plannedHome is the home folder with the files of some plans laid over it, so
+// that an activation can be rendered before its packs are written.
+type plannedHome struct {
+	fs.FS
+	files map[string]plan.File // by slash path below the home
+}
+
+func planned(home string, plans []plan.Plan) (plannedHome, error) {
+	out := plannedHome{os.DirFS(home), map[string]plan.File{}}
+	for _, p := range plans {
+		for _, f := range p.Files {
+			rel, err := filepath.Rel(home, f.Path)
+			if err != nil {
+				return out, err
+			}
+			out.files[filepath.ToSlash(rel)] = f
+		}
+	}
+	return out, nil
+}
+
+// Open gives a planned file the mode a write would leave it with.
+func (h plannedHome) Open(name string) (fs.File, error) {
+	f, ok := h.files[name]
+	if !ok {
+		return h.FS.Open(name)
+	}
+	info := plannedInfo{name: path.Base(name), size: int64(len(f.Data)), mode: 0o644}
+	if there, err := fs.Stat(h.FS, name); err == nil {
+		info.mode = there.Mode()
+	}
+	if f.Executable {
+		info.mode |= 0o111
+	}
+	return &plannedFile{*bytes.NewReader(f.Data), info}, nil
+}
+
+type plannedFile struct {
+	bytes.Reader
+	info plannedInfo
+}
+
+func (f *plannedFile) Stat() (fs.FileInfo, error) { return f.info, nil }
+func (f *plannedFile) Close() error               { return nil }
+
+type plannedInfo struct {
+	name string
+	size int64
+	mode fs.FileMode
+}
+
+func (i plannedInfo) Name() string       { return i.name }
+func (i plannedInfo) Size() int64        { return i.size }
+func (i plannedInfo) Mode() fs.FileMode  { return i.mode }
+func (i plannedInfo) ModTime() time.Time { return time.Time{} }
+func (i plannedInfo) IsDir() bool        { return false }
+func (i plannedInfo) Sys() any           { return nil }
 
 // packOwner gives the pack name of an installed pack's manifest owner.
 func packOwner(owner string) (string, bool) {

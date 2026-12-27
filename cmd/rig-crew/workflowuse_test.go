@@ -85,7 +85,7 @@ func TestUse_WorkflowInUseNamesEachOff(t *testing.T) {
 	e.ok(t, "use", "solo-one", "--project", spaced)
 	e.session(t, "run-9", "claude")
 	e.session(t, "run-10", "codex")
-	e.ok(t, e.installArgs()...)
+	e.oldInstall(t, "developer", "claude", "solo", e.proj)
 
 	want := []string{
 		"active globally; to free it, run: rig-crew use --off --global\n",

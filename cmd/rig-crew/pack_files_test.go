@@ -211,11 +211,16 @@ func TestPackAdd_KeepsTheExecutableBit(t *testing.T) {
 	from := overlaySkill(t, "Ours.")
 	writeFile(t, filepath.Join(from, "pool", "skills", "discover", "run.sh"), "#!/bin/sh\n")
 	chmod(t, 0o755, from, "pool", "skills", "discover", "run.sh")
-	for harness, dir := range map[string]string{"claude": ".claude", "codex": ".agents"} {
+	for harness, skill := range map[string]func(r *env) string{
+		"claude": func(r *env) string {
+			return filepath.Join(r.home, ".rig-crew", "claude", "product-owner", "plugins", "product-owner", "skills", "discover")
+		},
+		"codex": func(r *env) string { return copied(r.proj, "discover") },
+	} {
 		r := newCodexEnv(t)
 		role := []string{"install", "--role", "product-owner", "--harness", harness, "--workflow", "team-handoff", "--project", r.proj, "--from", from}
 		r.ok(t, role...)
 		unchanged(t, r, role...)
-		modeIs(t, 0o755, r.proj, dir, "skills", "discover", "run.sh")
+		modeIs(t, 0o755, skill(r), "run.sh")
 	}
 }

@@ -21,7 +21,7 @@ import (
 
 const (
 	oldRoleSays   = "older install --role"
-	activeSays    = "install --role writes the same skill folders"
+	activeSays    = "another profile is active"
 	pastOldRole   = "packs not installed" // the check after this one
 	codexActive   = "rig-crew use --off --global --harness codex"
 	codexOldSkill = "uninstall --role product-owner --harness codex"
@@ -45,11 +45,10 @@ func newClash(t *testing.T) *clash {
 	return &clash{env: e, real: realPath(t, e.proj)}
 }
 
-// old installs a role with the real older command; no dir is --global.
+// old installs a role as the older command did; no dir is --global.
 func (c *clash) old(t *testing.T, role, harnessName, workflow, dir string) {
 	t.Helper()
-	args := []string{"install", "--role", role, "--harness", harnessName, "--workflow", workflow}
-	c.ok(t, append(args, where(dir)...)...)
+	c.oldInstall(t, role, harnessName, workflow, dir)
 }
 
 func (c *clash) oldCodex(t *testing.T, dir string) {
@@ -268,9 +267,9 @@ func TestOldRole_InstallRoleRefused(t *testing.T) {
 	t.Run("global activation", func(t *testing.T) {
 		c := newClash(t)
 		c.activate(t, "codex", "")
-		for _, dir := range []string{"", c.real} {
-			wantPrinted(t, c.refusedBy(t, activeSays, install(c, dir)), codexActive)
-		}
+		wantPrinted(t, c.refusedBy(t, activeSays, install(c, "")), codexActive)
+		// The level of the project has none.
+		allowed(t, install(c, c.real, "--dry-run"))
 	})
 	t.Run("another harness or a session", func(t *testing.T) {
 		c := newClash(t)
@@ -324,9 +323,11 @@ func TestOldRole_PrintedCommandsClearTheWay(t *testing.T) {
 		c := newClash(t)
 		c.activate(t, "codex", c.real)
 		c.activate(t, "codex", "")
-		install := []string{"install", "--role", "product-owner", "--harness", "codex", "--workflow", "team-handoff", "--project", c.real}
-		clear(t, c, c.refusedBy(t, activeSays, func() (int, string, string) { return c.run(install...) }), 2)
-		c.ok(t, install...)
+		for _, dir := range []string{c.real, ""} {
+			install := append([]string{"install", "--role", "product-owner", "--harness", "codex", "--workflow", "team-handoff"}, where(dir)...)
+			clear(t, c, c.refusedBy(t, activeSays, func() (int, string, string) { return c.run(install...) }), 1)
+			c.ok(t, install...)
+		}
 	})
 }
 
@@ -350,7 +351,8 @@ func TestOldRole_LinkedProjectIsTheSame(t *testing.T) {
 			errs := c.refusedBy(t, activeSays, func() (int, string, string) {
 				return c.run("install", "--role", "product-owner", "--harness", "codex", "--workflow", "team-handoff", "--project", dir)
 			})
-			wantPrinted(t, errs, "rig-crew use --off --project "+quoteArg(dir)+" --harness codex")
+			// Under the recorded spelling, whichever way the folder was named.
+			wantPrinted(t, errs, "rig-crew use --off --project "+quoteArg(c.real)+" --harness codex")
 		}
 	})
 }
@@ -377,7 +379,8 @@ func TestOldRole_UnreadableManifestStops(t *testing.T) {
 	t.Run("activations", func(t *testing.T) {
 		c := newClash(t)
 		writeFile(t, filepath.Join(c.real, ownState, "manifest.json"), "{")
-		c.refusedBy(t, says, func() (int, string, string) {
+		// The activation record there is refused as use refuses it.
+		c.refusedBy(t, "not a record that rig-crew can read", func() (int, string, string) {
 			return c.run("install", "--role", "product-owner", "--harness", "codex", "--workflow", "team-handoff", "--project", c.real)
 		})
 	})
@@ -390,7 +393,10 @@ func TestOldRole_RemovalNeverRefused(t *testing.T) {
 		c.activate(t, "codex", dir)
 	}
 	c.ok(t, "status")
-	c.ok(t, "render", "--role", "product-owner", "--harness", "codex", "--workflow", "team-handoff", "--project", c.real)
+	// render is the dry run of install --role, so it refuses as that does.
+	c.refusedBy(t, oldRoleSays, func() (int, string, string) {
+		return c.run("render", "--role", "product-owner", "--harness", "codex", "--workflow", "team-handoff", "--project", c.real)
+	})
 	// Whether the pack install works is not this check's business, only that it is not refused.
 	code, out, errs := c.run("install", "one", "--harness", "codex")
 	if strings.Contains(errs, oldRoleSays) || strings.Contains(errs, activeSays) {

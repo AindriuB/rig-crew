@@ -279,7 +279,7 @@ func keepsTheUsers(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					e := newCodexEnv(t)
 					args := []string{"--role", role.name, "--harness", h, "--project", e.proj}
-					e.ok(t, append([]string{"install", "--workflow", role.workflow}, args...)...)
+					e.oldInstall(t, role.name, h, role.workflow, e.proj)
 					kept := put(t, e, filepath.Join(append([]string{e.proj, role.root, "skills"}, place...)...))
 					e.run(append([]string{"uninstall"}, args...)...)
 					kept()

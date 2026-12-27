@@ -10,8 +10,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/AindriuB/rig-crew/internal/activate"
 	"github.com/AindriuB/rig-crew/internal/catalog"
 	"github.com/AindriuB/rig-crew/internal/harness"
 	"github.com/AindriuB/rig-crew/internal/install"
@@ -327,32 +330,32 @@ func runRole(ctx context.Context, name string, args []string, stdout, stderr io.
 	if !ok {
 		return 2
 	}
-	fail := func(err error) int {
-		fmt.Fprintf(stderr, "rig-crew %s: %s\n", name, errText(err))
-		var se *install.SymlinkError
-		if errors.As(err, &se) && scope.Global {
-			fmt.Fprintln(stderr, "rig-crew: a harness directory in your home is a symlink; try --project <dir> instead")
+	// The activation goes under the folder's real path, as use records it.
+	if name != "uninstall" && !scope.Global {
+		if scope.Base, ok = projectDir(name, *f.project, scope.Home, stderr); !ok {
+			return 2
 		}
-		return 1
 	}
+	fail := failer(name, stderr)
 	h, err := d.Registry.Lookup(*f.harness)
 	if err != nil {
 		return fail(err)
 	}
 	if name == "uninstall" {
-		res, err := install.Uninstall(ctx, h.Root(scope), *f.role, install.Options{DryRun: *f.dryRun})
-		if err != nil {
-			return fail(err)
-		}
-		return printResult(stdout, stderr, *f.json, res, plan.Plan{})
+		return uninstallRole(ctx, f, h, scope, stdout, stderr, d)
 	}
-	if name == "install" {
-		if err := checkNoActivation(h, scope); err != nil {
-			return fail(err)
-		}
-	}
+	return installRole(ctx, name, f, h, scope, stdout, stderr, d)
+}
 
-	c, err := loadCatalog(d, scope.Home, *f.from)
+// installRole is install <role> and then use <role>, or the dry run of both that
+// render prints. Everything is checked before anything is written.
+func installRole(ctx context.Context, name string, f *cmdFlags, h harness.Harness, scope plan.Scope, stdout, stderr io.Writer, d deps) int {
+	fail := failer(name, stderr)
+	home, project, level := scope.Home, "", install.LevelGlobal
+	if !scope.Global {
+		project, level = scope.Base, install.LevelProject
+	}
+	c, err := loadCatalog(d, home, *f.from)
 	if err != nil {
 		return fail(err)
 	}
@@ -367,23 +370,306 @@ func runRole(ctx context.Context, name string, args []string, stdout, stderr io.
 	if !contains(role.Workflows, wf.Name) {
 		return fail(fmt.Errorf("workflow %q is not one of role %q's workflows (%s)", wf.Name, role.Name, strings.Join(role.Workflows, ", ")))
 	}
+	packs, err := closure(c, []string{role.Name})
+	if err != nil {
+		return fail(err)
+	}
+	if err := checkRoleProfile(c, role, wf.Name, packs, h.Name(), project, *f.from); err != nil {
+		return fail(err)
+	}
+	var folders []string
+	if project != "" {
+		folders = []string{project}
+	}
+	if err := checkNoOldInstall(d.Registry, h.Name(), home, folders); err != nil {
+		return fail(err)
+	}
+	if project != "" {
+		if err := byHand(d, h, home, project, stderr); err != nil {
+			return fail(err)
+		}
+	}
+	st, err := install.ReadState(home, project)
+	st = st.TakenOver()
+	if err != nil {
+		if blocked := usersBlockedUnread(st, h, level, scope.Base, home); blocked != nil {
+			return fail(blocked)
+		}
+		return fail(err)
+	}
+	if err := checkNoOtherProfile(st, h.Name(), level, project, role.Name); err != nil {
+		return fail(err)
+	}
 	if name == "install" {
-		if code := preflight(ctx, d, role, wf, stderr, fail); code != 0 {
+		need := role
+		need.MinRig = highestMinRig(packs)
+		if code := preflight(ctx, d, need, wf, stderr, fail); code != 0 {
 			return code
 		}
 	}
-	p, err := h.Render(c, harness.Request{Pack: role, Workflow: wf, Scope: scope, ScopeFS: os.DirFS(scope.Base)})
+
+	plans, reports, err := packPlans(c, h, home, packs)
 	if err != nil {
 		return fail(err)
+	}
+	dry := install.Options{DryRun: true}
+	stored, err := applyAll(ctx, plans, dry)
+	if err != nil {
+		return fail(err)
+	}
+	set, err := activate.Compose(c, []string{role.Name})
+	if err != nil {
+		return fail(err)
+	}
+	var above []install.ActivationState
+	if project != "" {
+		above = lessSpecific(st, h.Name(), "")
+	}
+	a := activator{h, c, home, st, d.Getenv}
+	req, err := a.request(level, scope, set, packsOf(above), "", project)
+	if err != nil {
+		return fail(err)
+	}
+	if req.HomeFS, err = planned(home, plans); err != nil {
+		return fail(err)
+	}
+	act, err := h.RenderActivation(c, req)
+	if err != nil {
+		return fail(err)
+	}
+	found, err := useBlocked(st, h, level, scope.Base, home)
+	printReports(stderr, found)
+	if err != nil {
+		return fail(err)
+	}
+	activated, err := install.Apply(ctx, act, dry)
+	if err != nil {
+		return fail(err)
+	}
+
+	reports = addReports(reports, act.Reports...)
+	reports = addReports(reports, a.denyReports(above, set)...)
+	if project != "" {
+		reports = addReports(reports, plan.Report{Code: "stored-in-home", Message: "the pack is stored in your home folder and " +
+			showText(project) + " gets only the activation; model pins are read from your home folder"})
 	}
 	if name == "render" {
-		return printRender(stdout, stderr, *f.json, p)
+		return printRender(stdout, stderr, *f.json, together(append(plans, act), reports))
 	}
-	res, err := install.Apply(ctx, p, install.Options{DryRun: *f.dryRun})
+	if !*f.dryRun {
+		if stored, err = applyAll(ctx, plans, install.Options{}); err != nil {
+			return fail(err)
+		}
+		if activated, err = install.Apply(ctx, act, install.Options{}); err != nil {
+			return fail(err)
+		}
+	}
+	all := results{stored}
+	all.add(activated)
+	refresh := []outdatedOut{}
+	if scope.Global {
+		refresh = refreshAfter(ctx, name, d, home, h.Name(), packNames(set), stderr)
+	}
+	code := printResult(stdout, stderr, *f.json, all.res, plan.Plan{Reports: reports})
+	if line := recordOnly(all.res, "activation recorded, no files changed"); line != "" && !*f.json && !*f.dryRun {
+		fmt.Fprintln(stdout, line)
+	}
+	for _, o := range refresh {
+		fmt.Fprintln(stderr, o)
+	}
+	return code
+}
+
+// checkRoleProfile refuses unless the profile of the role's name holds the role,
+// nothing it does not require, and workflow. It prints the commands that do the
+// same with a profile that does.
+func checkRoleProfile(c *catalog.Catalog, role model.Pack, workflow string, packs []model.Pack, harnessName, project, from string) error {
+	p, err := c.Profile(role.Name)
+	why := "there is no profile " + role.Name
+	if err == nil {
+		why = "profile " + role.Name + " holds other packs or another workflow"
+		extra := slices.ContainsFunc(p.Packs, func(n string) bool {
+			return !slices.ContainsFunc(packs, func(k model.Pack) bool { return k.Name == n })
+		})
+		same := p.Workflow == workflow || p.Workflow == "" && slices.Equal(role.Workflows, []string{workflow})
+		if same && !extra && slices.Contains(p.Packs, role.Name) {
+			return nil
+		}
+	} else if !errors.Is(err, catalog.ErrNotFound) {
+		return err
+	}
+
+	name := role.Name
+	for i := 1; ; i++ {
+		if _, err := c.Profile(name); err != nil {
+			break
+		}
+		name = role.Name + "-" + workflow
+		if i > 1 {
+			name += "-" + strconv.Itoa(i)
+		}
+	}
+	install := "rig-crew install " + role.Name + harnessFlag(harnessName)
+	if from != "" {
+		// As the shell that runs it may be elsewhere.
+		if abs, err := filepath.Abs(from); err == nil {
+			from = abs
+		}
+		install += " --from " + quoteArg(from)
+		why += "\n  (a role that only --from has needs its profile there, in profiles/" + role.Name + ".json)"
+	}
+	where := " --global"
+	if project != "" {
+		where = " --project " + quoteArg(project)
+	}
+	return ownLines(fmt.Sprintf("%s\n  to switch %s on with workflow %s, first run: rig-crew profile new %s --packs %s --workflow %s"+
+		"\n  then run: %s\n  then run: %s", why, role.Name, workflow, name, role.Name, workflow,
+		showCommand(install, "--from folder", from),
+		showCommand("rig-crew use "+name+where+harnessFlag(harnessName), "project path", project)))
+}
+
+// checkNoOtherProfile refuses where a profile other than name is active for the
+// harness at the level.
+func checkNoOtherProfile(st install.State, harnessName, level, project, name string) error {
+	for _, a := range activeAtLevel(st, harnessName, level, project) {
+		if !slices.Equal(a.Profiles, []string{name}) {
+			return ownLines("another profile is active " + activeAt(a) + "; to turn it off, run: " +
+				showCommand(offCommand(level, a.Project, harnessName), "project path or harness", a.Project))
+		}
+	}
+	return nil
+}
+
+// activeAtLevel lists the activations of the harness at the global level, or at
+// the project one of project.
+func activeAtLevel(st install.State, harnessName, level, project string) []install.ActivationState {
+	return slices.DeleteFunc(activations(st), func(a install.ActivationState) bool {
+		return a.Harness != harnessName || a.Level != level || level == install.LevelProject && !sameDir(a.Project, project)
+	})
+}
+
+// together is the plans as the one that render prints.
+func together(plans []plan.Plan, reports []plan.Report) plan.Plan {
+	out := plan.Plan{Reports: reports}
+	at := map[string]int{} // merges by path
+	for _, p := range plans {
+		out.Files = append(out.Files, p.Files...)
+		for _, m := range p.Merges {
+			i, ok := at[m.Path]
+			if !ok {
+				i, at[m.Path] = len(out.Merges), len(out.Merges)
+				out.Merges = append(out.Merges, plan.JSONMerge{Path: m.Path})
+			}
+			out.Merges[i].Append = append(out.Merges[i].Append, m.Append...)
+			out.Merges[i].Set = append(out.Merges[i].Set, m.Set...)
+		}
+		if p.Workflow != nil {
+			out.Workflow = p.Workflow
+		}
+	}
+	return out
+}
+
+// uninstallRole removes an old install of the role, else switches off the
+// profile of its name and leaves the pack stored.
+func uninstallRole(ctx context.Context, f *cmdFlags, h harness.Harness, scope plan.Scope, stdout, stderr io.Writer, d deps) int {
+	fail := failer("uninstall", stderr)
+	home, project, level := scope.Home, "", install.LevelGlobal
+	atHome := false
+	if !scope.Global {
+		level = install.LevelProject
+		if atHome = sameDir(scope.Base, home); !atHome {
+			dir, err := realDir(scope.Base)
+			if err != nil {
+				return fail(err)
+			}
+			project = recordedAs(dir, home)
+		}
+	}
+	removeOld := func(reports []plan.Report) int {
+		res, err := install.Uninstall(ctx, h.Root(scope), *f.role, install.Options{DryRun: *f.dryRun})
+		if err != nil {
+			return fail(err)
+		}
+		return printResult(stdout, stderr, *f.json, res, plan.Plan{Reports: reports})
+	}
+
+	old, oldErr := install.ReadV1(h.Root(scope))
+	if slices.ContainsFunc(old, func(r install.V1Role) bool { return r.Role == *f.role }) {
+		var reports []plan.Report
+		// A state that cannot be read does not stop the removal.
+		if st, err := install.ReadState(home, project); err != nil {
+			reports = append(reports, plan.Report{Code: "active-unknown", Message: "cannot check which profile is active: " + errText(err)})
+		} else if !atHome {
+			for _, a := range activeAtLevel(st.TakenOver(), h.Name(), level, project) {
+				reports = append(reports, plan.Report{Code: "still-active", Message: "a profile is still active " + activeAt(a) +
+					"; to turn it off, run: " + showCommand(offCommand(level, a.Project, h.Name()), "project path or harness", a.Project)})
+			}
+		}
+		return removeOld(reports)
+	}
+	if oldErr != nil {
+		return fail(oldErr)
+	}
+	if atHome {
+		return removeOld(nil)
+	}
+	if project != "" {
+		if err := byHand(d, h, home, project, stderr); err != nil {
+			return fail(err)
+		}
+	}
+	st, readErr := install.ReadState(home, project)
+	if readErr != nil && project != "" {
+		// The manifest of another project can be at fault.
+		st.Activations = append(st.Activations, install.ReadProject(home, project).Records...)
+	}
+	active := activeAtLevel(st.TakenOver(), h.Name(), level, project)
+	if len(active) == 0 {
+		if readErr != nil {
+			return fail(readErr)
+		}
+		return removeOld(nil) // says that it is not installed
+	}
+	a := active[0]
+	if !onlyRole(d, home, *f.role, a) {
+		return fail(ownLines("the profile active " + activeAt(a) + " is not " + *f.role + " alone, so it stays; to turn it off, run: " +
+			showCommand(offCommand(level, a.Project, h.Name()), "project path or harness", a.Project)))
+	}
+	off, err := switchOff(ctx, "uninstall", h, home, project, "", *f.dryRun, stderr)
 	if err != nil {
 		return fail(err)
 	}
-	return printResult(stdout, stderr, *f.json, res, p)
+	refresh := []outdatedOut{}
+	if scope.Global {
+		refresh = refreshAfter(ctx, "uninstall", d, home, h.Name(), nil, stderr)
+	}
+	kept := plan.Report{Code: "pack-stored", Message: fmt.Sprintf("pack %s stays stored and inactive; to remove it, run: rig-crew uninstall %s%s",
+		*f.role, *f.role, harnessFlag(h.Name()))}
+	code := printResult(stdout, stderr, *f.json, off.res, plan.Plan{Reports: []plan.Report{kept}})
+	if line := recordOnly(off.res, "activation removed, no files changed"); line != "" && !*f.json && !*f.dryRun {
+		fmt.Fprintln(stdout, line)
+	}
+	for _, o := range refresh {
+		fmt.Fprintln(stderr, o)
+	}
+	return off.left("uninstall", stderr, code)
+}
+
+// onlyRole reports that a is the profile of the role's name, with no pack that
+// the role does not require.
+func onlyRole(d deps, home, role string, a install.ActivationState) bool {
+	allowed := []string{role}
+	// A role that only an overlay has is not in this catalog.
+	if c, err := loadCatalog(d, home, ""); err == nil {
+		if packs, err := closure(c, allowed); err == nil {
+			for _, p := range packs {
+				allowed = append(allowed, p.Name)
+			}
+		}
+	}
+	return slices.Equal(a.Profiles, []string{role}) && slices.Contains(a.Packs, role) &&
+		!slices.ContainsFunc(a.Packs, func(n string) bool { return !slices.Contains(allowed, n) })
 }
 
 // preflight checks the installed rig and, for an overlay workflow, validates it.

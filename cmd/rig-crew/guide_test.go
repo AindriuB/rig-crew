@@ -218,13 +218,14 @@ func guideFollow(t *testing.T, text string, old ...string) error {
 			if cmd.form != guideUninstall {
 				continue
 			}
-			// The line for a worktree without the older role exits 1.
-			want := 1
-			if hasOld[cmd.dir] {
-				want = 0
-			}
-			if _, err := runLine(cmd, want); err != nil {
+			// The line for a worktree without the older role switches off the
+			// role that use made active there.
+			if _, err := runLine(cmd, 0); err != nil {
 				return err
+			}
+			left, err := filepath.Glob(filepath.Join(cmd.dir, ".agents", "skills", "*"))
+			if err != nil || len(left) > 0 {
+				return fmt.Errorf("%s: skill folders left: %q %v", cmd.line, left, err)
 			}
 		}
 	}

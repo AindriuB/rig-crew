@@ -486,71 +486,18 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 
 	var res install.Result
 	var reports []plan.Report
-	var globalPacks, hints []string
-	var rest []unrecordedItem
-	var advice string
-	finder, finds := lookerOf(h)
+	var globalPacks []string
+	var off switched
 	recorded := "activation recorded, no files changed"
 	if *cmd.off {
 		recorded = "activation removed, no files changed"
-		level, sd := install.LevelGlobal, filepath.Join(home, ownState)
-		if project != "" {
-			level, sd = install.LevelProject, filepath.Join(project, ownState)
-		}
-		owner := h.ActivationOwner(level)
 		if *cmd.session != "" {
-			owner, recorded = "session:"+*cmd.session, "session "+showName(*cmd.session)+" cleared"
+			recorded = "session " + showName(*cmd.session) + " cleared"
 		}
-		base := project
-		if level == install.LevelGlobal {
-			base = home
-		}
-		// A user's folder stops the removal. What no record lists is left, and
-		// listed. Where the record there is unusable, neither is looked for.
-		var before install.State
-		var readErr error
-		look := false
-		if finds && *cmd.session == "" {
-			before, readErr = install.ReadState(home, project)
-			before = before.TakenOver()
-			look = readErr != nil || !unusableRecord(before, h.Name(), level, base, home)
-			var blocked error
-			switch {
-			case readErr != nil:
-				blocked = usersBlockedUnread(before, h, level, base, home)
-			case look:
-				blocked = usersBlocked(before, h, level, base)
-			}
-			if blocked != nil {
-				return fail(blocked)
-			}
-		}
-		res, err = install.Remove(ctx, home, sd, owner, install.Options{DryRun: *cmd.dryRun})
-		if look && (err == nil || errors.Is(err, install.ErrNotInstalled)) {
-			st := before
-			if !*cmd.dryRun {
-				st, readErr = install.ReadState(home, project)
-				st = st.TakenOver()
-			}
-			if readErr != nil {
-				fmt.Fprintf(stderr, "rig-crew use: cannot check for %s that no record lists: %s\n", finder.what(), errText(readErr))
-			} else {
-				var found []plan.Report
-				rest, advice, found = leftBehind(st, finder, h.Name(), level, base, owner, res, *cmd.dryRun)
-				printReports(stderr, found)
-			}
-		}
-		if err != nil && !errors.Is(err, install.ErrNotInstalled) {
+		if off, err = switchOff(ctx, "use", h, home, project, *cmd.session, *cmd.dryRun, stderr); err != nil {
 			return fail(err)
 		}
-		if err != nil && *cmd.session == "" {
-			// Nothing was to be removed, so a failure here does not change the exit code.
-			if st, err := install.ReadState(home, project); err != nil {
-				hints = []string{"rig-crew use: cannot check what else is active: " + errText(err)}
-			} else {
-				hints = offHints(st, level, project, h.Name())
-			}
-		}
+		res = off.res
 	} else {
 		c, err := loadCatalog(d, home, "")
 		if err != nil {
@@ -610,27 +557,14 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 
 	refresh := []outdatedOut{}
 	if *cmd.global {
-		// The command's own work is done, so a failure here does not change the exit code.
-		if st, err := install.ReadState(home, ""); err != nil {
-			fmt.Fprintf(stderr, "rig-crew use: cannot check which projects are outdated: %s\n", errText(err))
-		} else {
-			refresh = outdated(ctx, d, home, st, h.Name(), globalPacks)
-		}
+		refresh = refreshAfter(ctx, "use", d, home, h.Name(), globalPacks, stderr)
 	}
-	for _, hint := range hints {
+	for _, hint := range off.hints {
 		fmt.Fprintln(stderr, hint)
-	}
-	// The command's own output follows, and then the exit code is 1.
-	left := func(code int) int {
-		if len(rest) == 0 {
-			return code
-		}
-		fmt.Fprintln(stderr, "rig-crew use: "+finder.what()+" that no rig-crew record lists are still there:"+itemLines(rest, advice))
-		return 1
 	}
 	if *cmd.json {
 		printReports(stderr, reports)
-		return left(printJSON(stdout, useOut{outputOf(res, plan.Plan{Reports: reports}), refresh}))
+		return off.left("use", stderr, printJSON(stdout, useOut{outputOf(res, plan.Plan{Reports: reports}), refresh}))
 	}
 	code := printResult(stdout, stderr, false, res, plan.Plan{Reports: reports})
 	if line := recordOnly(res, recorded); line != "" && !*cmd.dryRun {
@@ -639,5 +573,99 @@ func runUse(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	for _, o := range refresh {
 		fmt.Fprintln(stderr, o)
 	}
-	return left(code)
+	return off.left("use", stderr, code)
+}
+
+// refreshAfter lists the activations to refresh after a change of the global one
+// of harnessName. The command's own work is done, so a failure here does not
+// change the exit code.
+func refreshAfter(ctx context.Context, name string, d deps, home, harnessName string, packs []string, stderr io.Writer) []outdatedOut {
+	st, err := install.ReadState(home, "")
+	if err != nil {
+		fmt.Fprintf(stderr, "rig-crew %s: cannot check which projects are outdated: %s\n", name, errText(err))
+		return []outdatedOut{}
+	}
+	return outdated(ctx, d, home, st, harnessName, packs)
+}
+
+// switched is what switching a level, or a session, off did.
+type switched struct {
+	res    install.Result
+	rest   []unrecordedItem // what no record lists and is still there
+	advice string
+	what   string // names rest
+	hints  []string
+}
+
+// left gives code, or 1 with the list where something is left behind.
+func (s switched) left(name string, stderr io.Writer, code int) int {
+	if len(s.rest) == 0 {
+		return code
+	}
+	fmt.Fprintln(stderr, "rig-crew "+name+": "+s.what+" that no rig-crew record lists are still there:"+itemLines(s.rest, s.advice))
+	return 1
+}
+
+// switchOff removes the activation of one level, the global one when project is
+// "", or the record of a session. name is the command its messages are of.
+func switchOff(ctx context.Context, name string, h harness.Harness, home, project, session string, dryRun bool, stderr io.Writer) (switched, error) {
+	var out switched
+	level, sd, base := install.LevelGlobal, filepath.Join(home, ownState), home
+	if project != "" {
+		level, sd, base = install.LevelProject, filepath.Join(project, ownState), project
+	}
+	owner := h.ActivationOwner(level)
+	if session != "" {
+		owner = "session:" + session
+	}
+	// A user's folder stops the removal. What no record lists is left, and
+	// listed. Where the record there is unusable, neither is looked for.
+	var before install.State
+	var readErr error
+	look := false
+	finder, finds := lookerOf(h)
+	if finds && session == "" {
+		out.what = finder.what()
+		before, readErr = install.ReadState(home, project)
+		before = before.TakenOver()
+		look = readErr != nil || !unusableRecord(before, h.Name(), level, base, home)
+		var blocked error
+		switch {
+		case readErr != nil:
+			blocked = usersBlockedUnread(before, h, level, base, home)
+		case look:
+			blocked = usersBlocked(before, h, level, base)
+		}
+		if blocked != nil {
+			return out, blocked
+		}
+	}
+	var err error
+	out.res, err = install.Remove(ctx, home, sd, owner, install.Options{DryRun: dryRun})
+	if look && (err == nil || errors.Is(err, install.ErrNotInstalled)) {
+		st := before
+		if !dryRun {
+			st, readErr = install.ReadState(home, project)
+			st = st.TakenOver()
+		}
+		if readErr != nil {
+			fmt.Fprintf(stderr, "rig-crew %s: cannot check for %s that no record lists: %s\n", name, finder.what(), errText(readErr))
+		} else {
+			var found []plan.Report
+			out.rest, out.advice, found = leftBehind(st, finder, h.Name(), level, base, owner, out.res, dryRun)
+			printReports(stderr, found)
+		}
+	}
+	if err != nil && !errors.Is(err, install.ErrNotInstalled) {
+		return out, err
+	}
+	if err != nil && session == "" {
+		// Nothing was to be removed, so a failure here does not change the exit code.
+		if st, err := install.ReadState(home, project); err != nil {
+			out.hints = []string{"rig-crew " + name + ": cannot check what else is active: " + errText(err)}
+		} else {
+			out.hints = offHints(st, level, project, h.Name())
+		}
+	}
+	return out, nil
 }
