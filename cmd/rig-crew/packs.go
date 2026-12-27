@@ -28,7 +28,7 @@ import (
 // ownState is rig-crew's own folder under the home.
 const ownState = ".rig-crew"
 
-// hasRole reports whether args ask for the v1 --role form.
+// hasRole reports whether args ask for the --role form.
 func hasRole(args []string) bool {
 	return slices.ContainsFunc(args, func(a string) bool {
 		n, _, _ := strings.Cut(strings.TrimPrefix(a, "-"), "=")

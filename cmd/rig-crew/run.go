@@ -509,13 +509,13 @@ func checkRoleProfile(c *catalog.Catalog, role model.Pack, workflow string, pack
 			name += "-" + strconv.Itoa(i)
 		}
 	}
-	install := "rig-crew install " + role.Name + harnessFlag(harnessName)
+	command := "rig-crew install " + role.Name + harnessFlag(harnessName)
 	if from != "" {
 		// As the shell that runs it may be elsewhere.
 		if abs, err := filepath.Abs(from); err == nil {
 			from = abs
 		}
-		install += " --from " + quoteArg(from)
+		command += " --from " + quoteArg(from)
 		why += "\n  (a role that only --from has needs its profile there, in profiles/" + role.Name + ".json)"
 	}
 	where := " --global"
@@ -524,7 +524,7 @@ func checkRoleProfile(c *catalog.Catalog, role model.Pack, workflow string, pack
 	}
 	return ownLines(fmt.Sprintf("%s\n  to switch %s on with workflow %s, first run: rig-crew profile new %s --packs %s --workflow %s"+
 		"\n  then run: %s\n  then run: %s", why, role.Name, workflow, name, role.Name, workflow,
-		showCommand(install, "--from folder", from),
+		showCommand(command, "--from folder", from),
 		showCommand("rig-crew use "+name+where+harnessFlag(harnessName), "project path", project)))
 }
 
