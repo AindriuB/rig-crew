@@ -48,8 +48,9 @@ also needs `--replace-instructions`; see the
 [team-handoff pilot](docs/examples/team-handoff.md). With Codex, `use` the
 profile in that project, or with `--global`, before you `run` it.
 
-`install --role` is the older one-step form. It writes one role's files straight
-into the folder you give, switched on:
+`install --role` is the short form of `install` and `use` for one role. It
+stores the role's pack in your home folder and switches on the profile of the
+same name:
 
 ```
 rig-crew install --role developer --harness claude --workflow solo --project ~/code/my-app
@@ -57,9 +58,19 @@ rig-crew install --role developer --harness claude --workflow solo --global
 ```
 
 Use exactly one of `--project DIR` and `--global`. Add `--dry-run` to see the
-plan without writing anything, and `rig-crew uninstall --role` with the same
-role, harness and scope to remove it again. Installing twice changes nothing the
-second time.
+plan without writing anything, or run `rig-crew render` with the same flags,
+which does not call rig. Installing twice changes nothing the second time. It
+refuses, and says what to run, when there is no such profile or it holds other
+packs or another workflow, or another profile is active at that level.
+
+`rig-crew uninstall --role` with the same role, harness and scope switches the
+profile off. The pack stays stored until `rig-crew uninstall <pack>`. Where
+another profile, or one with more packs, is active, it changes nothing and names
+`use --off`.
+
+Before it became the short form, `install --role` wrote a role's files straight
+into `.claude/` or `.agents/`. `uninstall --role` still removes such an install,
+and `install --role` refuses until you have.
 
 ## Roles
 
@@ -99,16 +110,15 @@ globally stay visible to a project, and only `run` hides them.
 | `run` (one session) | a settings file in `~/.rig-crew/claude/sessions/`, removed when the session ends | no skill copies; settings passed to `codex` |
 
 The pack commands record what they wrote in `~/.rig-crew/` and, for a project,
-in `DIR/.rig-crew/`. `install --role` keeps its record in `.rig-crew/` under the
-harness folder, such as `.claude/` or `.agents/`. An activation with a workflow,
-and `install --role`, copy that workflow to `~/.rig/workflows/<name>.json`.
-`DIR` must be an existing directory. Project settings go to `.claude/settings.local.json`, which is not meant to be
+in `DIR/.rig-crew/`. An activation with a workflow copies that workflow to
+`~/.rig/workflows/<name>.json`. `DIR` must be an existing directory. Project
+settings go to `.claude/settings.local.json`, which is not meant to be
 committed, because it holds an absolute path.
 
-`install --role` writes under `DIR`, or under your home directory with
-`--global`: for Claude Code the agents, the rules file
-`rules/rig-crew-<role>.md`, the skills and the settings in `.claude/`, with
-`RIG_WORKFLOW` and `RIG_ACTOR` in the settings `env`.
+`install --role` writes and records what `install` and `use` do. With
+`--project DIR` the pack is stored in your home folder, `DIR` gets only the
+activation, and model pins are read from your home folder; the command reports
+this as `stored-in-home`.
 
 An existing file identical to what rig-crew would write is adopted. Settings
 files are merged and your own entries are kept. A settings file stops the

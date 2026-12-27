@@ -165,7 +165,8 @@ func TestUninstall_RestoresProjectTree(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("uninstall: %d %s", code, errs)
 	}
-	projAfter := snapshot(t, e.proj)
+	// The empty state folders may stay.
+	projAfter := noState(snapshot(t, e.proj), e.proj)
 	for p, want := range projBefore {
 		got, ok := projAfter[p]
 		if !ok {
@@ -185,10 +186,15 @@ func TestUninstall_RestoresProjectTree(t *testing.T) {
 			t.Fatalf("new entry %s", p)
 		}
 	}
+	// In the home folder, only the stored pack and its registration stay.
 	for p, v := range snapshot(t, e.home) {
-		if _, ok := homeBefore[p]; !ok && v != "<dir>" {
+		stored := p == e.userSettings() || strings.HasPrefix(p, filepath.Join(e.home, ownState)+string(filepath.Separator))
+		if _, ok := homeBefore[p]; !ok && v != "<dir>" && !stored && filepath.Base(p) != "manifest.json" {
 			t.Fatalf("new file in home %s", p)
 		}
+	}
+	if !exists(filepath.Join(manifestOf(e.home), "developer")) {
+		t.Fatal("the pack is not stored")
 	}
 }
 
@@ -247,10 +253,19 @@ func TestUninstall_DryRunTouchesNothing(t *testing.T) {
 	for _, m := range r.Merges {
 		paths = append(paths, m.Path)
 	}
+	// The stored pack stays, so only the project's files and the workflow go.
+	checked := 0
 	for _, p := range paths {
+		if p != r.Workflow && !strings.HasPrefix(p, realPath(t, e.proj)+string(filepath.Separator)) {
+			continue
+		}
+		checked++
 		if !strings.Contains(dry, p) {
 			t.Errorf("dry run does not print %s", p)
 		}
+	}
+	if checked < 2 {
+		t.Fatalf("checked %d of %v", checked, paths)
 	}
 	code, real, errs := e.run(uninstall...)
 	if code != 0 {
@@ -277,7 +292,7 @@ func TestUninstall_DryRunTouchesNothing(t *testing.T) {
 
 func TestInstall_ConflictExitsOne(t *testing.T) {
 	e := newEnv(t)
-	p := filepath.Join(e.proj, ".claude", "agents", "implementer.md")
+	p := filepath.Join(manifestOf(e.home), "developer", "plugins", "developer", "agents", "implementer.md")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -500,15 +515,16 @@ func TestInstall_SymlinkedClaudeDirHint(t *testing.T) {
 		t.Skipf("symlink unsupported: %v", err)
 	}
 	args := []string{"install", "--role", "developer", "--harness", "claude", "--workflow", "solo"}
+	// Both forms write in the home folder, so --project is no way round.
 	code, _, errs := e.run(append(args, "--global")...)
-	if code != 1 || !strings.Contains(errs, "try --project <dir> instead") {
+	if code != 1 || !strings.Contains(errs, "symlink") || strings.Contains(errs, "try --project") {
 		t.Errorf("global: code=%d err=%q", code, errs)
 	}
 	if err := os.Symlink(target, filepath.Join(e.proj, ".claude")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
 	code, _, errs = e.run(append(args, "--project", e.proj)...)
-	if code != 1 || strings.Contains(errs, "try --project <dir> instead") {
+	if code != 1 || strings.Contains(errs, "try --project") {
 		t.Errorf("project: code=%d err=%q", code, errs)
 	}
 }
