@@ -632,9 +632,12 @@ func uninstallRole(ctx context.Context, f *cmdFlags, h harness.Harness, scope pl
 		return removeOld(nil) // says that it is not installed
 	}
 	a := active[0]
-	if !onlyRole(d, home, *f.role, a) {
-		return fail(ownLines("the profile active " + activeAt(a) + " is not " + *f.role + " alone, so it stays; to turn it off, run: " +
-			showCommand(offCommand(level, a.Project, h.Name()), "project path or harness", a.Project)))
+	if alone, err := onlyRole(d, home, *f.role, a); !alone {
+		turnOff := "to turn it off, run: " + showCommand(offCommand(level, a.Project, h.Name()), "project path or harness", a.Project)
+		if err != nil {
+			return fail(ownLines(errText(err) + "\n  " + turnOff))
+		}
+		return fail(ownLines("the profile active " + activeAt(a) + " is not " + *f.role + " alone, so it stays; " + turnOff))
 	}
 	off, err := switchOff(ctx, "uninstall", h, home, project, "", *f.dryRun, stderr)
 	if err != nil {
@@ -657,19 +660,26 @@ func uninstallRole(ctx context.Context, f *cmdFlags, h harness.Harness, scope pl
 }
 
 // onlyRole reports that a is the profile of the role's name, with no pack that
-// the role does not require.
-func onlyRole(d deps, home, role string, a install.ActivationState) bool {
-	allowed := []string{role}
-	// A role that only an overlay has is not in this catalog.
-	if c, err := loadCatalog(d, home, ""); err == nil {
-		if packs, err := closure(c, allowed); err == nil {
-			for _, p := range packs {
-				allowed = append(allowed, p.Name)
-			}
-		}
+// the role does not require. A role that the catalog, read without an overlay,
+// does not hold had only its own requirements, as install --role takes no other.
+func onlyRole(d deps, home, role string, a install.ActivationState) (bool, error) {
+	if !slices.Equal(a.Profiles, []string{role}) || !slices.Contains(a.Packs, role) {
+		return false, nil
 	}
-	return slices.Equal(a.Profiles, []string{role}) && slices.Contains(a.Packs, role) &&
-		!slices.ContainsFunc(a.Packs, func(n string) bool { return !slices.Contains(allowed, n) })
+	c, err := loadCatalog(d, home, "")
+	if err != nil {
+		return false, err
+	}
+	if _, err := c.Pack(role); errors.Is(err, catalog.ErrNotFound) {
+		return true, nil
+	}
+	packs, err := closure(c, []string{role})
+	if err != nil {
+		return false, err
+	}
+	return !slices.ContainsFunc(a.Packs, func(n string) bool {
+		return !slices.ContainsFunc(packs, func(p model.Pack) bool { return p.Name == n })
+	}), nil
 }
 
 // preflight checks the installed rig and, for an overlay workflow, validates it.

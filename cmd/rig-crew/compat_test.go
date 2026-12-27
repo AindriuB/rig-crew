@@ -94,13 +94,63 @@ func TestCompat_SameAsInstallAndUse(t *testing.T) {
 }
 
 // roleSource is a role pack folder that has no profile of its name.
-func roleSource(t *testing.T, name string) string {
+func roleSource(t *testing.T, name string, requires ...string) string {
 	t.Helper()
-	return capPack(t, name, nil, map[string]any{
+	return rolePack(t, name, []string{}, requires...)
+}
+
+func rolePack(t *testing.T, name string, allow []string, requires ...string) string {
+	t.Helper()
+	return capPack(t, name, requires, map[string]any{
 		"actor": name, "minRig": "0.6.0", "workflows": []string{"solo", "team-handoff"},
 		"agents": []string{}, "skills": []string{},
-		"rig": map[string]any{"allow": []string{}, "deny": []string{}}, "shell": map[string]any{"allow": []string{}},
+		"rig": map[string]any{"allow": allow, "deny": []string{}}, "shell": map[string]any{"allow": []string{}},
 	})
+}
+
+// makerArgs is command for the role maker with workflow solo.
+func makerArgs(command, harnessName, dir string, extra ...string) []string {
+	args := []string{command, "--role", "maker", "--harness", harnessName}
+	if command != "uninstall" {
+		args = append(args, "--workflow", "solo")
+	}
+	return append(append(args, where(dir)...), extra...)
+}
+
+// needingRole makes the role maker, which requires the pack helper, and its
+// profile: added to the home folder, or in an overlay. It gives the flags that
+// install then takes.
+func needingRole(t *testing.T, e *env, overlay bool) []string {
+	t.Helper()
+	helper, maker := capPack(t, "helper", nil, nil), roleSource(t, "maker", "helper")
+	if !overlay {
+		e.ok(t, "pack", "add", helper)
+		e.ok(t, "pack", "add", maker)
+		userProfile(t, e, "maker", "solo", "helper", "maker")
+		return nil
+	}
+	from := t.TempDir()
+	copyTree(t, helper, filepath.Join(from, "packs", "helper"))
+	copyTree(t, maker, filepath.Join(from, "packs", "maker"))
+	writeFile(t, filepath.Join(from, "profiles", "maker.json"), `{"name":"maker","packs":["maker"],"workflow":"solo"}`)
+	return []string{"--from", from}
+}
+
+// unrecorded enables, in the settings of dir, a plugin that no record lists.
+func unrecorded(t *testing.T, dir string) {
+	t.Helper()
+	m := map[string]any{}
+	if b, err := os.ReadFile(localSettings(dir)); err == nil {
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	object(m, "enabledPlugins")[plugin("gone")] = true
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, localSettings(dir), string(b))
 }
 
 func userProfile(t *testing.T, e *env, name, workflow string, packs ...string) {
@@ -216,6 +266,43 @@ func TestCompat_InstallCases(t *testing.T) {
 		e.refused(t, 1, []string{showText(localSettings(e.proj))}, roleArgs("install", "claude", e.proj)...)
 	})
 
+	t.Run("a required pack needs a newer rig", func(t *testing.T) {
+		e := compatEnv(t)
+		e.ok(t, "pack", "add", capPack(t, "helper", nil, map[string]any{"minRig": "9.0.0"}))
+		e.ok(t, "pack", "add", roleSource(t, "maker", "helper"))
+		userProfile(t, e, "maker", "solo", "maker")
+		for _, h := range compatHarnesses {
+			e.refused(t, 1, []string{"9.0.0"}, makerArgs("install", h, e.proj)...)
+		}
+	})
+
+	t.Run("something no record lists", func(t *testing.T) {
+		e := compatEnv(t)
+		unrecorded(t, e.proj)
+		for _, command := range []string{"install", "render"} {
+			e.refused(t, 1, []string{"no record read here lists"}, roleArgs(command, "claude", e.proj)...)
+		}
+	})
+
+	t.Run("a deny above and projects to refresh", func(t *testing.T) {
+		e := compatEnv(t)
+		e.ok(t, "pack", "add", rolePack(t, "maker", []string{"task move x"}))
+		userProfile(t, e, "maker", "solo", "maker")
+		e.pack(t, "strict", spec{deny: []string{"task move"}})
+		e.ok(t, "use", "strict", "--global")
+		if _, errs := e.ok(t, makerArgs("install", "claude", e.proj)...); !strings.Contains(errs, "report less-specific-deny: ") {
+			t.Errorf("no deny report: %q", errs)
+		}
+		e.ok(t, "use", "--off", "--global")
+		if _, errs := e.ok(t, makerArgs("install", "claude", "")...); !strings.Contains(errs, "refresh with: ") {
+			t.Errorf("install names no outdated project: %q", errs)
+		}
+		e.ok(t, "use", "strict", "--project", e.proj)
+		if _, errs := e.ok(t, makerArgs("uninstall", "claude", "")...); !strings.Contains(errs, "refresh with: ") {
+			t.Errorf("uninstall names no outdated project: %q", errs)
+		}
+	})
+
 	t.Run("from", func(t *testing.T) {
 		e := compatEnv(t)
 		from := overlaySkill(t, "Our own discovery.")
@@ -305,6 +392,7 @@ func offByHand(e *env, tree map[string]string) map[string]string {
 }
 
 func TestCompat_UninstallCases(t *testing.T) {
+	uninstallByHand(t)
 	for _, h := range compatHarnesses {
 		role := compatRole[h].name
 		t.Run(h+" active profile", func(t *testing.T) {
@@ -406,6 +494,64 @@ func TestCompat_UninstallCases(t *testing.T) {
 			})
 		}
 
+		for name, overlay := range map[string]bool{"a role that requires a pack": false, "an overlay role that requires a pack": true} {
+			t.Run(h+" "+name, func(t *testing.T) {
+				for level := range compatEnv(t).levels() {
+					e := compatEnv(t)
+					dir := e.levels()[level]
+					from := needingRole(t, e, overlay)
+					e.ok(t, makerArgs("install", h, dir, from...)...)
+					e.ok(t, makerArgs("uninstall", h, dir, "--dry-run")...)
+					out, errs := e.ok(t, makerArgs("uninstall", h, dir)...)
+					if !strings.Contains(out+errs, "rig-crew uninstall maker") {
+						t.Errorf("%s: %s%s", level, out, errs)
+					}
+					if got := e.state(t).Activations; len(got) != 0 {
+						t.Errorf("%s: still active: %+v", level, got)
+					}
+				}
+			})
+		}
+
+		t.Run(h+" a catalog that cannot be read", func(t *testing.T) {
+			for level := range compatEnv(t).levels() {
+				e := compatEnv(t)
+				dir := e.levels()[level]
+				e.ok(t, roleArgs("install", h, dir)...)
+				bad := filepath.Join(e.home, ownState, "packs", "bad", "pack.json")
+				writeFile(t, bad, "{")
+				errs := e.refused(t, 1, []string{showText(bad), "use --off"}, roleArgs("uninstall", h, dir)...)
+				if strings.Contains(errs, "alone") {
+					t.Errorf("%s: wrong reason: %q", level, errs)
+				}
+				wantPrinted(t, errs, offCommand(level, dir, h))
+				e.refusedRun(t, errs)
+			}
+		})
+
+		t.Run(h+" another project's record cannot be read", func(t *testing.T) {
+			e := compatEnv(t)
+			r := compatRole[h]
+			// Projects are read in path order, so this one is read before e.proj.
+			other := filepath.Join(filepath.Dir(e.proj), "000-other")
+			if err := os.Mkdir(other, 0o755); err != nil || other > e.proj {
+				t.Fatal(other, err)
+			}
+			e.ok(t, roleArgs("install", h, other)...)
+			e.ok(t, roleArgs("install", h, e.proj)...)
+			old := realPath(t, t.TempDir())
+			e.oldInstall(t, r.name, h, r.workflow, old)
+			writeFile(t, filepath.Join(other, ownState, "manifest.json"), "{")
+
+			e.ok(t, roleArgs("uninstall", h, e.proj)...)
+			if exists(copied(e.proj, "discover", "SKILL.md")) {
+				t.Error("still active")
+			}
+			if _, errs := e.ok(t, roleArgs("uninstall", h, old)...); !strings.Contains(errs, "report active-unknown: ") {
+				t.Errorf("no report: %q", errs)
+			}
+		})
+
 		t.Run(h+" neither", func(t *testing.T) {
 			e := compatEnv(t)
 			for _, dir := range e.levels() {
@@ -413,6 +559,25 @@ func TestCompat_UninstallCases(t *testing.T) {
 			}
 		})
 	}
+}
+
+// uninstallByHand holds the Claude Code cases that leave a hand step.
+func uninstallByHand(t *testing.T) {
+	t.Run("a record to clear by hand", func(t *testing.T) {
+		e := compatEnv(t)
+		e.ok(t, roleArgs("install", "claude", e.proj)...)
+		writeFile(t, filepath.Join(e.proj, ownState, "manifest.json"), "{")
+		e.refused(t, 1, []string{"clear it by hand"}, roleArgs("uninstall", "claude", e.proj)...)
+	})
+	t.Run("something no record lists is left", func(t *testing.T) {
+		e := compatEnv(t)
+		e.ok(t, roleArgs("install", "claude", e.proj)...)
+		unrecorded(t, e.proj)
+		code, _, errs := e.run(roleArgs("uninstall", "claude", e.proj)...)
+		if code != 1 || !strings.Contains(errs, "that no rig-crew record lists are still there:") {
+			t.Fatalf("code=%d err=%q", code, errs)
+		}
+	})
 }
 
 func TestCompat_ProjectReport(t *testing.T) {
