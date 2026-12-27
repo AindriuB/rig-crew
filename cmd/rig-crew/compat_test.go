@@ -356,6 +356,9 @@ func listedBy(t *testing.T, e *env, harnessName, dir string) (dry, rendered []st
 }
 
 func TestCompat_DryRunListsAll(t *testing.T) {
+	for level, dir := range compatEnv(t).levels() {
+		t.Run("claude values "+level, func(t *testing.T) { sameValues(t, dir) })
+	}
 	for _, h := range compatHarnesses {
 		for level := range compatEnv(t).levels() {
 			t.Run(h+" "+level, func(t *testing.T) {
@@ -383,6 +386,59 @@ func TestCompat_DryRunListsAll(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// sameValues checks that render, in text and in --json, gives each settings
+// value of a Claude Code role as the real run writes it.
+func sameValues(t *testing.T, dir string) {
+	t.Helper()
+	e := compatEnv(t)
+	if dir != "" {
+		dir = e.proj
+	}
+	out, _ := e.ok(t, roleArgs("render", "claude", dir, "--json")...)
+	var r renderOut
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatal(err)
+	}
+	text, _ := e.ok(t, roleArgs("render", "claude", dir)...)
+	e.ok(t, roleArgs("install", "claude", dir)...)
+	var flags, objects int
+	for _, m := range r.Merges {
+		b, err := os.ReadFile(m.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings map[string]map[string]any
+		if err := json.Unmarshal(b, &settings); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range m.Set {
+			top, sub, _ := strings.Cut(entry.Key, ".")
+			// A string is given as it is, any other value as JSON.
+			written := settings[top][sub]
+			var got any = entry.Value
+			var err error
+			if _, plain := written.(string); !plain {
+				err = json.Unmarshal([]byte(entry.Value), &got)
+			}
+			if err != nil || !reflect.DeepEqual(got, written) {
+				t.Errorf("%s: render gives %q, written %v", entry.Key, entry.Value, written)
+			}
+			if want := "  set " + entry.Key + " " + entry.Value + "\n"; !strings.Contains(text, want) {
+				t.Errorf("the text lacks %q: %s", want, text)
+			}
+			switch got.(type) {
+			case bool:
+				flags++
+			case map[string]any:
+				objects++
+			}
+		}
+	}
+	if flags == 0 || objects == 0 {
+		t.Errorf("want true and an object: %+v", r.Merges)
 	}
 }
 
@@ -493,6 +549,21 @@ func TestCompat_UninstallCases(t *testing.T) {
 				}
 			})
 		}
+
+		// The profile that a refusal of install --role tells the user to make.
+		t.Run(h+" another profile of the role alone", func(t *testing.T) {
+			for level := range compatEnv(t).levels() {
+				e := compatEnv(t)
+				dir := e.levels()[level]
+				e.ok(t, "pack", "add", roleSource(t, "maker"))
+				userProfile(t, e, "maker-solo", "solo", "maker")
+				e.ok(t, "install", "maker", "--harness", h)
+				e.ok(t, compatUse("maker-solo", h, dir)...)
+				errs := e.refused(t, 1, []string{"use --off"}, makerArgs("uninstall", h, dir)...)
+				wantPrinted(t, errs, offCommand(level, dir, h))
+				e.refusedRun(t, errs)
+			}
+		})
 
 		for name, overlay := range map[string]bool{"a role that requires a pack": false, "an overlay role that requires a pack": true} {
 			t.Run(h+" "+name, func(t *testing.T) {

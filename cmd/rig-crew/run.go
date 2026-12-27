@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -275,7 +276,16 @@ func reportsOf(p plan.Plan) []reportOut {
 func entriesOf(es []plan.Entry) []entryOut {
 	out := []entryOut{}
 	for _, e := range es {
-		out = append(out, entryOut{Key: strings.Join(e.Key, "."), Value: e.Value})
+		value := e.Value
+		if value == "" && e.Raw != nil {
+			var b bytes.Buffer
+			if json.Compact(&b, e.Raw) != nil {
+				b.Reset()
+				b.Write(e.Raw) // shown as it is; the real run refuses it
+			}
+			value = b.String()
+		}
+		out = append(out, entryOut{Key: strings.Join(e.Key, "."), Value: value})
 	}
 	return out
 }
